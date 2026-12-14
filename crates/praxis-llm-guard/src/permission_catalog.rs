@@ -1,4 +1,4 @@
-use crate::secure_file;
+use crate::{network_policy, secure_file};
 use anyhow::{Context, Result, bail, ensure};
 use base64::Engine;
 use ed25519_dalek::{Signer as _, SigningKey};
@@ -15,7 +15,7 @@ use zeroize::Zeroizing;
 
 const APPLICATION_KEY: &str = "praxis-llm-guard";
 const CATALOG_AUDIENCE: &str = "praxis-identity";
-const SOURCE_OWNER: &str = "service:praxis-llm-guard";
+pub(crate) const SOURCE_OWNER: &str = "service:praxis-llm-guard";
 const EXCHANGE_CONTRACT_VERSION: &str = "praxis-service-principal-exchange-v1";
 const WORKLOAD_KEY_ASSURANCE: &str = "urn:praxis:assurance:workload-key-possession";
 const MAX_RESPONSE_BYTES: usize = 512 << 10;
@@ -41,7 +41,10 @@ impl PermissionCatalogPublisher {
             valid_identifier(&tenant_id) && valid_identifier(&key_id),
             "Guard permission catalog identity is invalid"
         );
-        let client = Client::builder()
+        let allow_loopback = endpoint
+            .host_str()
+            .is_some_and(|host| development_http_hosts.contains(host));
+        let client = network_policy::client_builder(allow_loopback)
             .connect_timeout(Duration::from_secs(2))
             .timeout(Duration::from_secs(8))
             .redirect(Policy::none())
@@ -316,35 +319,35 @@ struct PermissionReconcileReceipt {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PermissionDefinition {
-    permission_key: String,
-    module_key: String,
-    group_key: String,
-    resource_key: String,
-    operation_key: String,
-    label: String,
+pub(crate) struct PermissionDefinition {
+    pub(crate) permission_key: String,
+    pub(crate) module_key: String,
+    pub(crate) group_key: String,
+    pub(crate) resource_key: String,
+    pub(crate) operation_key: String,
+    pub(crate) label: String,
     #[serde(default)]
-    description: String,
-    category: String,
-    source_kind: String,
-    grant_mode: String,
-    scope_kind: String,
+    pub(crate) description: String,
+    pub(crate) category: String,
+    pub(crate) source_kind: String,
+    pub(crate) grant_mode: String,
+    pub(crate) scope_kind: String,
     #[serde(default)]
-    object_key: String,
-    default_locale: String,
-    i18n: BTreeMap<String, PermissionText>,
+    pub(crate) object_key: String,
+    pub(crate) default_locale: String,
+    pub(crate) i18n: BTreeMap<String, PermissionText>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PermissionText {
-    module_label: String,
-    group_label: String,
-    resource_label: String,
-    operation_label: String,
-    label: String,
+pub(crate) struct PermissionText {
+    pub(crate) module_label: String,
+    pub(crate) group_label: String,
+    pub(crate) resource_label: String,
+    pub(crate) operation_label: String,
+    pub(crate) label: String,
     #[serde(default)]
-    description: String,
+    pub(crate) description: String,
 }
 
 fn sign_exchange(
@@ -437,21 +440,21 @@ fn trim_ascii(value: &[u8]) -> &[u8] {
     &value[start..end]
 }
 
-fn permission_definitions() -> Vec<PermissionDefinition> {
+pub(crate) fn permission_definitions() -> Vec<PermissionDefinition> {
     let permissions = [
-        (
-            "guard_conversation_decision",
-            "read",
-            "Read conversation decisions",
-            "查看会话判定",
-            "会話判定を表示",
-        ),
         (
             "guard_context",
             "evaluate",
             "Evaluate untrusted model context",
             "评估不可信模型上下文",
             "信頼されていないモデルコンテキストを評価",
+        ),
+        (
+            "guard_conversation_decision",
+            "read",
+            "Read conversation decisions",
+            "查看会话判定",
+            "会話判定を表示",
         ),
         (
             "guard_detector_release",
@@ -666,11 +669,13 @@ fn validate_endpoint(endpoint: &Url, development_http_hosts: &HashSet<String>) -
     let host = endpoint
         .host_str()
         .ok_or_else(|| anyhow::anyhow!("Identity endpoint host is required"))?;
+    let development_host = development_http_hosts.contains(host);
     match endpoint.scheme() {
-        "https" => Ok(()),
-        "http" if development_http_hosts.contains(host) => Ok(()),
+        "https" if !network_policy::loopback_host(host) || development_host => {}
+        "http" if development_host => {}
         _ => bail!("Identity endpoint must use HTTPS outside explicit development hosts"),
     }
+    network_policy::validate_endpoint_address(endpoint, development_host)
 }
 
 fn valid_identifier(value: &str) -> bool {

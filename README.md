@@ -23,7 +23,7 @@ Guard 是 Rust 实现的独立 HTTP 服务。企业业务只能通过版本化 H
 - `POST /api/guard-management/v1/detector-releases`、`GET /api/guard-management/v1/detector-releases`：创建和查询不可变的签名检测器规则包。
 - `POST /api/guard-management/v1/detector-releases/{release_id}/activate|deactivate`：灰度发布或回滚检测器规则包，同样要求强 `If-Match` 版本栅栏。
 - `GET /live`：进程存活检查；`GET /ready`：包含当前 Host Database 探活的就绪检查。
-- `GET /metrics`：带服务凭据抓取的低基数 Prometheus 判定、错误、延迟和检测器版本指标，不包含 tenant/user/message 标签。
+- `GET /internal/monitoring/v2/descriptor` 与 `GET /internal/monitoring/v2/snapshot` 只接受 `praxis-monitoring + monitoring.snapshot/read`；`GET /metrics` 只接受 `praxis-prometheus-scraper + monitoring.metrics/read`。三者在同一 `31930` 端口发布，均要求 `audience=praxis-llm-guard`、Workload Key Assurance、唯一精确 Grant 和短期服务令牌；两个调用方不能交叉访问。
 - 服务间调用只接受 `praxis-identity` 签发、最长五分钟、`audience=praxis-llm-guard` 且带精确 Resource/Action Grant 的 Ed25519 Service Principal；不再存在调用方清单、长期静态 Bearer 或可替任意 Tenant 的万能 Token。`evaluate` 的 Grant 按 `desktop|web|mobile|agent|automation|integration|api` 分开，声明错误来源不能复用权限。
 - 管理 API 与服务数据面使用不同路由和传输策略。14 个 Human 路由由 `praxis-protocol v9.5` 的正式 Axum 执行包逐端点校验精确 Origin、Bearer-only、禁止 Cookie/调用方身份 Header、Content-Type/Content-Length、重复 JSON 字段、字段内容类型、查询白名单、`Idempotency-Key` 与安全响应头；`/v1` 服务端点拒绝浏览器 Origin，不获得管理 CORS。
 - 管理请求先解析 Session 和当前 Access Bundle，高风险复核、反馈、策略/检测器创建与启停还必须通过 Identity `/identity/reauthorize` 在线复核同一用户、对象、动作和授权版本。管理限流使用数据库时间和 `tenant + user + endpoint policy` CAS Bucket，数据库异常时 fail closed；传输、鉴权和限流拒绝只记录稳定原因、主体标识、授权版本、策略和 Origin SHA-256，不记录 Cookie、Bearer、幂等键、Prompt、规则表达式或请求体。
@@ -50,14 +50,24 @@ Guard 是 Rust 实现的独立 HTTP 服务。企业业务只能通过版本化 H
 - 策略创建、激活和停用写入独立审计表，只记录 Actor、资源 ID、动作、版本与灰度比例，不复制 Conversation 正文。
 - 检测器规则包的创建、激活和停用也写入同一脱敏审计流，只记录规则数量、版本、Actor 和灰度比例。
 - Guard 对阻断、待审、隔离、高风险放行、人工复核和安全反馈写入脱敏审计事件；事件只包含 ID、原因码、风险、策略和检测器版本，不包含消息或附件正文。
-- `/metrics` 除判定量与延迟外还暴露待复核 Finding 数、人工复核结果以及三类安全反馈计数，所有指标保持低基数，不使用 tenant、user、session 或 message 标签。
+- Guard 的 Tenant Snapshot 按已验签令牌中的 Tenant 查询 Review Queue，并按域分离 Tenant 摘要隔离五分钟内的 Admission、Fail-closed 与模型依赖结果。安装级 Metrics 只合并无标识事件，并通过独立 SQL 读取全局待审数量、最老待审时间和五分钟内 Finding 到达/复核完成数量；查询不选择或输出 Decision、Review、Finding、Tenant、User 或正文列。指标标签只包含固定 owner、signal key、state、kind 和 required，不包含 tenant、user、session、message、finding、模型 release 或上游地址。
 - `contract/*.schema.json` 是跨语言 HTTP Contract 的发布源。调用方按 HTTP Contract 发送消息并核对 Decision、消息事实、Ed25519 Admission Artifact 和消费回执；Rust Runtime 只能在验签包正式发布后使用版本化包依赖，禁止 path/replace/vendor 或复制源码。
 - Prompt Injection 分类器适配器位于 `praxis-llm-guard` 进程内部，负责组合当前消息、最近用户消息和本次附件文本，调用 Hugging Face 兼容 Endpoint 并把模型标签规范化为 0–100 风险分；它不是独立服务、没有额外端口，也不接触 Admission 签名能力。
 - 生产 `/evaluate` 只有取得当前来源对应 `guard_message.evaluate_<source>` Service Grant、并同时提交当前 Human Subject Token 的 Enterprise Adapter 可以调用，因为该接口可能签发可执行的 Admission Artifact。独立 `conversation-message-simulation-v1` 管理权限不能复用生产入口；模拟 Contract 直接验证未发布 Policy/Detector Definition，但不签 Artifact、不消费 Nonce、不写生产 Decision/Finding/Review/Release/Audit 账本，响应只返回摘要、风险、原因码和被测 Release 身份，不回显场景正文或企业身份事实。
 
+## Source Owner 监控
+
+Guard 声明 `guard.classification_queue`、`guard.review_queue`、`guard.classifier`、`guard.database`、`guard.safety_model`、`guard.admission` 和 `guard.fail_closed`。分类调用是同步执行，不存在真实排队设施，因此 Classification Queue 明确返回 `not_configured`，不会用零深度伪造健康队列；Tenant Snapshot 的 Review Queue 查询带精确 `tenant_id`，安装级 Metrics 使用独立无标识聚合查询，两者的五分钟到达/完成窗口都有上下界，并报告深度、最老待审年龄、到达率、完成率和可计算的清空时间。
+
+事件记录器最多保留 256 个 Tenant 摘要桶、每 Tenant 4096 条封闭事件；新 Tenant 到达上限时淘汰最久未活动桶，单 Tenant 高流量只能覆盖自己的旧事件。Tenant Snapshot 只读一个桶，安装级 Metrics 只在响应时合并事件种类、时间、成功和有界延迟，不序列化 Tenant Digest。`praxis-monitoring` 和 `praxis-prometheus-scraper` 使用不同 Workload Key 与唯一 Grant，Prometheus 只能读取轮换后的短期 Token 文件，不能获得任何 Workload 私钥。
+
+Classifier 与 Safety Model 依赖只记录封闭的后端种类、成功/失败和有界延迟。必需后端最后一次失败时依赖状态为 `unavailable`，Admission 同时记录 Fail-closed；后续成功会把当前依赖恢复为 `degraded`，五分钟错误率仍保留恢复期证据。未配置的后端明确返回 `not_configured`，已配置但尚未调用返回 `unknown`。数据库读取失败不会返回驱动错误、DSN 或 SQL，而是在快照中把数据库依赖标记为 `unavailable`、Review Queue 标记为 `unknown`。
+
+监控请求拒绝 Query、Body、Content-Type、Cookie、Origin、Forwarded、调用方租户/用户/授权版本 Header、DPoP、幂等键、CORS Preflight 与浏览器 `Sec-Fetch-*` 上下文。快照和指标不保存或输出 Prompt、Context、Finding 原文/ID、Message ID、Tenant 原文、Authorization Revision、Token、Secret、模型 Release、Endpoint 或原始错误链；进程退出日志也只输出固定事件。
+
 ## 本地运行
 
-服务固定默认监听 `127.0.0.1:31930`，每个进程只打开一个 Host Database 连接池。本地默认使用数据目录中的固定 SQLite 文件，生产可切换 PostgreSQL、MySQL 或 TiDB，业务服务和 HTTP Contract 不按数据库分叉：
+服务固定默认监听 `127.0.0.1:31930`，每个进程只打开一个 Host Database 连接池。本地与部署默认使用独立 PostgreSQL 数据库；SQLite、MySQL 和 TiDB 适配作为数据库可移植性合同保留，业务服务和 HTTP Contract 不按数据库分叉：
 
 ```bash
 cargo run --package praxis-llm-guard
@@ -65,9 +75,7 @@ cargo run --package praxis-llm-guard
 
 `praxis-llm-guard` 二进制只启动 HTTP daemon，没有命令行参数、子命令、离线扫描或第二种运行模式。端口固定为 `31930`；本地默认只监听 `127.0.0.1`。数据库配置为：
 
-- `DATABASE_DRIVER=sqlite`：只接受绝对路径 `APP_DB_PATH`，拒绝 DSN 和 Schema；
-- `DATABASE_DRIVER=postgres`：要求 `DATABASE_DSN`，可选 `DATABASE_SCHEMA`；
-- `DATABASE_DRIVER=mysql|tidb`：要求 `DATABASE_DSN`，拒绝文件路径和独立 Schema；TiDB 强制悲观事务并拒绝隔离检查绕过。
+- `DATABASE_DRIVER=postgres`：要求 `DATABASE_DSN`，可选 `DATABASE_SCHEMA`。
 
 部署系统还提供 `PRAXIS_LLM_GUARD_LISTEN_HOST`、`PRAXIS_LLM_GUARD_DATA_DIR`、`PRAXIS_IDENTITY_ENDPOINT`、`PRAXIS_IDENTITY_RUNTIME_ISSUER`、`PRAXIS_IDENTITY_TRUST_BUNDLE_FILE`、`PRAXIS_LLM_GUARD_MANAGEMENT_ORIGINS`，以及可选的 `PRAXIS_LLM_GUARD_DEVELOPMENT_HTTP_HOSTS`、`PRAXIS_LLM_GUARD_SIGNING_KEY_FILE` 和 `PRAXIS_LLM_GUARD_RISK_BACKENDS_FILE`。配置不能改变端口或启动第二种进程形态。DSN 只存在于进程配置和编排 Secret，`Debug`、日志及稳定错误均不输出 DSN、用户名、密码、SQL 或驱动原始错误。
 

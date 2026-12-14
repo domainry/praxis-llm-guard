@@ -1,0 +1,96 @@
+{
+  "schema": "praxis-console-source-module-v1",
+  "module_key": "praxis-llm-guard",
+  "owner_service": "praxis-llm-guard",
+  "version": "0.4.0",
+  "shell_contract_version": "praxis-console-shell-v1",
+  "frontend_entry": "/praxis/modules/praxis-llm-guard/0.4.0/praxis-llm-guard-module.v0.4.0.js",
+  "content_digest_sha256": "420beca540ec8bf3c505c74a1da90addbf9dfe3842b7da82cafdd5d50fcc072b",
+  "integrity": "sha256-QgvspUDsi/PFBcdKHakK3b+d/jhCt9qCyv3V1Q/MBys=",
+  "routes": [
+    {
+      "path": "/guard/reviews",
+      "export": "mountPraxisGuardReviewsModule",
+      "required_capabilities": [
+        "guard_security_finding.read"
+      ]
+    },
+    {
+      "path": "/guard/policies",
+      "export": "mountPraxisGuardPoliciesModule",
+      "required_capabilities": [
+        "guard_policy_release.read"
+      ]
+    },
+    {
+      "path": "/guard/detectors",
+      "export": "mountPraxisGuardDetectorsModule",
+      "required_capabilities": [
+        "guard_detector_release.read"
+      ]
+    }
+  ],
+  "navigation": [
+    {
+      "group": "security",
+      "key": "guard-reviews",
+      "route": "/guard/reviews",
+      "icon": "shield-check",
+      "labels": {
+        "en-US": "Reviews",
+        "zh-CN": "复核",
+        "ja-JP": "レビュー"
+      },
+      "required_capabilities": [
+        "guard_security_finding.read"
+      ]
+    },
+    {
+      "group": "security",
+      "key": "guard-policies",
+      "route": "/guard/policies",
+      "icon": "shield-check",
+      "labels": {
+        "en-US": "Policies",
+        "zh-CN": "策略",
+        "ja-JP": "ポリシー"
+      },
+      "required_capabilities": [
+        "guard_policy_release.read"
+      ]
+    },
+    {
+      "group": "security",
+      "key": "guard-detectors",
+      "route": "/guard/detectors",
+      "icon": "shield-check",
+      "labels": {
+        "en-US": "Detectors",
+        "zh-CN": "检测器",
+        "ja-JP": "検出器"
+      },
+      "required_capabilities": [
+        "guard_detector_release.read"
+      ]
+    }
+  ],
+  "api_bindings": [
+    {
+      "audience": "praxis-llm-guard",
+      "path_prefixes": [
+        "/api/guard-management/v1/"
+      ],
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "browser_session_path": "/api/guard/v1/auth"
+    }
+  ],
+  "locales": [
+    "en-US",
+    "zh-CN",
+    "ja-JP"
+  ],
+  "minimum_console_version": "0.1.0"
+}

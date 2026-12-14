@@ -242,7 +242,7 @@ fn load_public_keys(directory: &Path) -> Result<HashMap<String, VerifyingKey>> {
 }
 
 fn public_key_id(key: &VerifyingKey) -> String {
-    hex::encode(&Sha256::digest(key.as_bytes())[..8])
+    hex::encode(&Sha256::digest(key.as_bytes())[..16])
 }
 
 fn is_not_found(error: &anyhow::Error) -> bool {

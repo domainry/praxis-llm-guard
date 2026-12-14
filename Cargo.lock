@@ -418,7 +418,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1211,10 +1211,12 @@ dependencies = [
 
 [[package]]
 name = "praxis-protocol"
-version = "9.5.0"
-source = "git+https://github.com/domainry/praxis-protocol.git?tag=v9.5.0#2518e39f860b628b22f1e8e208b4ce5ca27ada3a"
+version = "9.6.0"
+source = "git+https://github.com/domainry/praxis-protocol?rev=874992798d82fd13dc0118d3aff0501ae3a2c965#874992798d82fd13dc0118d3aff0501ae3a2c965"
 dependencies = [
  "axum",
+ "base64 0.22.1",
+ "hmac",
  "serde",
  "serde_json",
  "sha2",
@@ -1285,7 +1287,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1494,7 +1496,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2398,7 +2400,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

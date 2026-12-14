@@ -1,35 +1,33 @@
 use anyhow::{Result, anyhow, bail};
 use sha2::{Digest, Sha256};
-use sqlx::{Any, AnyPool, AssertSqlSafe, Executor, any::AnyPoolOptions, pool::PoolConnection};
+#[cfg(test)]
+use sqlx::Executor;
+use sqlx::{Any, AnyPool, AssertSqlSafe, any::AnyPoolOptions, pool::PoolConnection};
 use std::{env, fmt, path::PathBuf, str::FromStr, time::Duration};
 use url::Url;
 
 const MIGRATION_VERSION: i64 = 1;
+#[cfg(test)]
 const MIGRATION_LOCK_NAME: &str = "praxis_llm_guard_schema_v1";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DatabaseDriver {
+    #[cfg(test)]
     Sqlite,
     Postgres,
+    #[cfg(test)]
     MySql,
+    #[cfg(test)]
     TiDb,
 }
 
 impl DatabaseDriver {
-    fn parse(value: &str) -> Result<Self> {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "sqlite" => Ok(Self::Sqlite),
-            "postgres" => Ok(Self::Postgres),
-            "mysql" => Ok(Self::MySql),
-            "tidb" => Ok(Self::TiDb),
-            _ => bail!("DATABASE_DRIVER must be sqlite, postgres, mysql, or tidb"),
-        }
-    }
-
     pub const fn dialect(self) -> DatabaseDialect {
         match self {
+            #[cfg(test)]
             Self::Sqlite => DatabaseDialect::Sqlite,
             Self::Postgres => DatabaseDialect::Postgres,
+            #[cfg(test)]
             Self::MySql | Self::TiDb => DatabaseDialect::MySql,
         }
     }
@@ -38,9 +36,12 @@ impl DatabaseDriver {
 impl fmt::Debug for DatabaseDriver {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
+            #[cfg(test)]
             Self::Sqlite => "Sqlite",
             Self::Postgres => "Postgres",
+            #[cfg(test)]
             Self::MySql => "MySql",
+            #[cfg(test)]
             Self::TiDb => "TiDb",
         })
     }
@@ -48,8 +49,10 @@ impl fmt::Debug for DatabaseDriver {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DatabaseDialect {
+    #[cfg(test)]
     Sqlite,
     Postgres,
+    #[cfg(test)]
     MySql,
 }
 
@@ -94,48 +97,37 @@ impl fmt::Debug for DatabaseConfig {
 }
 
 impl DatabaseConfig {
-    pub fn from_environment(default_sqlite_path: PathBuf) -> Result<Self> {
-        let driver = DatabaseDriver::parse(
-            &env::var("DATABASE_DRIVER").unwrap_or_else(|_| "sqlite".to_owned()),
-        )?;
-        let configured_path = env::var_os("APP_DB_PATH").map(PathBuf::from);
-        let dsn = non_empty_environment("DATABASE_DSN");
-        let schema = non_empty_environment("DATABASE_SCHEMA");
-        let sqlite_path = match driver {
-            DatabaseDriver::Sqlite => {
-                if dsn.is_some() || schema.is_some() {
-                    bail!("SQLite rejects DATABASE_DSN and DATABASE_SCHEMA");
-                }
-                let path = configured_path.unwrap_or(default_sqlite_path);
-                if !path.is_absolute() {
-                    bail!("APP_DB_PATH must be absolute");
-                }
-                Some(path)
-            }
-            DatabaseDriver::Postgres => {
-                if configured_path.is_some() || dsn.is_none() {
-                    bail!("PostgreSQL requires DATABASE_DSN and rejects APP_DB_PATH");
-                }
-                if let Some(value) = schema.as_deref()
-                    && !valid_schema(value)
-                {
-                    bail!("DATABASE_SCHEMA is invalid");
-                }
-                None
-            }
-            DatabaseDriver::MySql | DatabaseDriver::TiDb => {
-                if configured_path.is_some() || dsn.is_none() || schema.is_some() {
-                    bail!(
-                        "MySQL and TiDB require DATABASE_DSN and reject APP_DB_PATH/DATABASE_SCHEMA"
-                    );
-                }
-                None
-            }
-        };
-        validate_dsn(driver, dsn.as_deref())?;
+    pub fn from_environment() -> Result<Self> {
+        Self::from_parts(
+            env::var("DATABASE_DRIVER").ok().as_deref(),
+            non_empty_environment("APP_DB_PATH").as_deref(),
+            non_empty_environment("DATABASE_DSN"),
+            non_empty_environment("DATABASE_SCHEMA"),
+        )
+    }
+
+    fn from_parts(
+        driver: Option<&str>,
+        app_db_path: Option<&str>,
+        dsn: Option<String>,
+        schema: Option<String>,
+    ) -> Result<Self> {
+        let driver = driver.unwrap_or("postgres");
+        if !driver.trim().eq_ignore_ascii_case("postgres") {
+            bail!("DATABASE_DRIVER must be postgres");
+        }
+        if app_db_path.is_some() {
+            bail!("APP_DB_PATH is unsupported; configure DATABASE_DSN");
+        }
+        if let Some(value) = schema.as_deref()
+            && !valid_schema(value)
+        {
+            bail!("DATABASE_SCHEMA is invalid");
+        }
+        validate_dsn(DatabaseDriver::Postgres, dsn.as_deref())?;
         Ok(Self {
-            driver,
-            sqlite_path,
+            driver: DatabaseDriver::Postgres,
+            sqlite_path: None,
             dsn,
             schema,
         })
@@ -143,6 +135,7 @@ impl DatabaseConfig {
 
     fn connection_url(&self) -> Result<String> {
         match self.driver {
+            #[cfg(test)]
             DatabaseDriver::Sqlite => {
                 let path = self
                     .sqlite_path
@@ -161,6 +154,16 @@ impl DatabaseConfig {
                 .dsn
                 .clone()
                 .ok_or_else(|| anyhow!("DATABASE_DSN is unavailable")),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn postgres_for_test(dsn: String, schema: Option<String>) -> Self {
+        Self {
+            driver: DatabaseDriver::Postgres,
+            sqlite_path: None,
+            dsn: Some(dsn),
+            schema,
         }
     }
 
@@ -210,6 +213,7 @@ impl HostDatabase {
                 let schema = schema.clone();
                 Box::pin(async move {
                     match driver {
+                        #[cfg(test)]
                         DatabaseDriver::Sqlite => {
                             connection.execute("PRAGMA foreign_keys = ON").await?;
                             connection.execute("PRAGMA busy_timeout = 5000").await?;
@@ -223,11 +227,13 @@ impl HostDatabase {
                                     .await?;
                             }
                         }
+                        #[cfg(test)]
                         DatabaseDriver::TiDb => {
                             connection
                                 .execute("SET SESSION tidb_txn_mode = 'pessimistic'")
                                 .await?;
                         }
+                        #[cfg(test)]
                         DatabaseDriver::MySql => {}
                     }
                     Ok(())
@@ -242,6 +248,7 @@ impl HostDatabase {
             driver,
             dialect,
         };
+        #[cfg(test)]
         database.verify_server_kind().await?;
         database.migrate().await?;
         Ok(database)
@@ -263,6 +270,7 @@ impl HostDatabase {
         Ok(())
     }
 
+    #[cfg(test)]
     async fn verify_server_kind(&self) -> Result<()> {
         if !matches!(self.driver, DatabaseDriver::MySql | DatabaseDriver::TiDb) {
             return Ok(());
@@ -305,6 +313,7 @@ impl HostDatabase {
                     .await
                     .map_err(|_| anyhow!("Guard migration lock failed"))?;
             }
+            #[cfg(test)]
             DatabaseDriver::MySql | DatabaseDriver::TiDb => {
                 let acquired: Option<i64> = sqlx::query_scalar("SELECT GET_LOCK(?, 30)")
                     .bind(MIGRATION_LOCK_NAME)
@@ -315,6 +324,7 @@ impl HostDatabase {
                     bail!("Guard migration lock timed out");
                 }
             }
+            #[cfg(test)]
             DatabaseDriver::Sqlite => {}
         }
         Ok(())
@@ -328,6 +338,7 @@ impl HostDatabase {
                     .await
                     .map_err(|_| anyhow!("Guard migration unlock failed"))?;
             }
+            #[cfg(test)]
             DatabaseDriver::MySql | DatabaseDriver::TiDb => {
                 let released: Option<i64> = sqlx::query_scalar("SELECT RELEASE_LOCK(?)")
                     .bind(MIGRATION_LOCK_NAME)
@@ -338,6 +349,7 @@ impl HostDatabase {
                     bail!("Guard migration lock was lost");
                 }
             }
+            #[cfg(test)]
             DatabaseDriver::Sqlite => {}
         }
         Ok(())
@@ -410,12 +422,15 @@ fn validate_dsn(driver: DatabaseDriver, value: Option<&str>) -> Result<()> {
     let parsed = Url::from_str(value).map_err(|_| anyhow!("DATABASE_DSN is invalid"))?;
     let valid = match driver {
         DatabaseDriver::Postgres => matches!(parsed.scheme(), "postgres" | "postgresql"),
+        #[cfg(test)]
         DatabaseDriver::MySql | DatabaseDriver::TiDb => parsed.scheme() == "mysql",
+        #[cfg(test)]
         DatabaseDriver::Sqlite => false,
     };
     if !valid || parsed.host_str().is_none() || parsed.path().trim_matches('/').is_empty() {
         bail!("DATABASE_DSN is invalid for DATABASE_DRIVER");
     }
+    #[cfg(test)]
     if driver == DatabaseDriver::TiDb
         && parsed.query_pairs().any(|(key, value)| {
             key.eq_ignore_ascii_case("tidb_skip_isolation_level_check")
@@ -447,7 +462,10 @@ fn now_millis() -> i64 {
 
 fn schema_statements(dialect: DatabaseDialect) -> &'static [&'static str] {
     match dialect {
-        DatabaseDialect::Sqlite | DatabaseDialect::Postgres => PORTABLE_SCHEMA,
+        #[cfg(test)]
+        DatabaseDialect::Sqlite => PORTABLE_SCHEMA,
+        DatabaseDialect::Postgres => PORTABLE_SCHEMA,
+        #[cfg(test)]
         DatabaseDialect::MySql => MYSQL_SCHEMA,
     }
 }
@@ -471,10 +489,11 @@ const PORTABLE_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_guard_management_rate_limit_updated ON guard_management_rate_limit_buckets (updated_at_ms)",
     "CREATE TABLE IF NOT EXISTS guard_management_security_events (event_id VARCHAR(200) PRIMARY KEY, event VARCHAR(200) NOT NULL, tenant_id VARCHAR(200) NOT NULL, user_id VARCHAR(200) NOT NULL, authorization_revision VARCHAR(256) NOT NULL, endpoint_policy VARCHAR(200) NOT NULL, method VARCHAR(16) NOT NULL, reason VARCHAR(200) NOT NULL, origin_digest VARCHAR(64) NOT NULL, occurred_at_ms BIGINT NOT NULL)",
     "CREATE INDEX IF NOT EXISTS idx_guard_management_security_tenant_time ON guard_management_security_events (tenant_id, occurred_at_ms DESC)",
-    "CREATE TABLE IF NOT EXISTS guard_management_operation_receipts (receipt_id VARCHAR(200) NOT NULL UNIQUE, tenant_id VARCHAR(200) NOT NULL, user_id VARCHAR(200) NOT NULL, endpoint_policy VARCHAR(200) NOT NULL, idempotency_key_digest VARCHAR(64) NOT NULL, request_fingerprint VARCHAR(64) NOT NULL, resource_type VARCHAR(200) NOT NULL, resource_id VARCHAR(200) NOT NULL, response_json TEXT NOT NULL, created_at_ms BIGINT NOT NULL, PRIMARY KEY (tenant_id, user_id, endpoint_policy, idempotency_key_digest))",
+    "CREATE TABLE IF NOT EXISTS guard_management_operation_receipts (receipt_id VARCHAR(200) NOT NULL UNIQUE, tenant_id VARCHAR(200) NOT NULL, user_id VARCHAR(200) NOT NULL, authorization_revision VARCHAR(256) NOT NULL, endpoint_policy VARCHAR(200) NOT NULL, idempotency_key_digest VARCHAR(64) NOT NULL, request_fingerprint VARCHAR(64) NOT NULL, resource_type VARCHAR(200) NOT NULL, resource_id VARCHAR(200) NOT NULL, response_json TEXT NOT NULL, created_at_ms BIGINT NOT NULL, PRIMARY KEY (tenant_id, user_id, endpoint_policy, idempotency_key_digest))",
     "CREATE INDEX IF NOT EXISTS idx_guard_management_receipts_created ON guard_management_operation_receipts (created_at_ms)",
 ];
 
+#[cfg(test)]
 const MYSQL_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS guard_decisions (tenant_id VARCHAR(200) NOT NULL, idempotency_key VARCHAR(200) NOT NULL, decision_id VARCHAR(200) NOT NULL UNIQUE, session_id VARCHAR(200) NOT NULL, message_id VARCHAR(200) NOT NULL, finding_id VARCHAR(200) UNIQUE, request_fingerprint VARCHAR(64) NOT NULL, message_fingerprint VARCHAR(64) NOT NULL, response_json LONGTEXT NOT NULL, evidence_json LONGTEXT NOT NULL, active_nonce VARCHAR(200), expires_at BIGINT NOT NULL DEFAULT 0, decided_at BIGINT NOT NULL, PRIMARY KEY (tenant_id, idempotency_key), UNIQUE KEY uq_guard_decision_message (tenant_id, session_id, message_id), INDEX idx_guard_decisions_findings (tenant_id, decided_at DESC))",
     "CREATE TABLE IF NOT EXISTS guard_context_decisions (decision_id VARCHAR(200) PRIMARY KEY, tenant_id VARCHAR(200) NOT NULL, idempotency_key VARCHAR(200) NOT NULL, request_fingerprint VARCHAR(64) NOT NULL, context_id VARCHAR(200) NOT NULL, source VARCHAR(64) NOT NULL, context_digest VARCHAR(64) NOT NULL, verdict VARCHAR(64) NOT NULL, risk_level VARCHAR(64) NOT NULL, response_json LONGTEXT NOT NULL, decided_at BIGINT NOT NULL, UNIQUE KEY uq_guard_context_idempotency (tenant_id, idempotency_key), UNIQUE KEY uq_guard_context_id (tenant_id, context_id), INDEX idx_guard_context_decisions_tenant_time (tenant_id, decided_at DESC))",
@@ -486,8 +505,84 @@ const MYSQL_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS guard_audit_events (event_id VARCHAR(200) PRIMARY KEY, tenant_id VARCHAR(200) NOT NULL, actor_id VARCHAR(200) NOT NULL, action VARCHAR(200) NOT NULL, resource_type VARCHAR(200) NOT NULL, resource_id VARCHAR(200) NOT NULL, details_json LONGTEXT NOT NULL, occurred_at BIGINT NOT NULL, INDEX idx_guard_audit_tenant_time (tenant_id, occurred_at DESC))",
     "CREATE TABLE IF NOT EXISTS guard_management_rate_limit_buckets (tenant_id VARCHAR(200) NOT NULL, user_id VARCHAR(200) NOT NULL, endpoint_policy VARCHAR(200) NOT NULL, window_started_at_ms BIGINT NOT NULL, request_count BIGINT NOT NULL, revision BIGINT NOT NULL, updated_at_ms BIGINT NOT NULL, PRIMARY KEY (tenant_id, user_id, endpoint_policy), INDEX idx_guard_management_rate_limit_updated (updated_at_ms))",
     "CREATE TABLE IF NOT EXISTS guard_management_security_events (event_id VARCHAR(200) PRIMARY KEY, event VARCHAR(200) NOT NULL, tenant_id VARCHAR(200) NOT NULL, user_id VARCHAR(200) NOT NULL, authorization_revision VARCHAR(256) NOT NULL, endpoint_policy VARCHAR(200) NOT NULL, method VARCHAR(16) NOT NULL, reason VARCHAR(200) NOT NULL, origin_digest VARCHAR(64) NOT NULL, occurred_at_ms BIGINT NOT NULL, INDEX idx_guard_management_security_tenant_time (tenant_id, occurred_at_ms DESC))",
-    "CREATE TABLE IF NOT EXISTS guard_management_operation_receipts (receipt_id VARCHAR(200) NOT NULL UNIQUE, tenant_id VARCHAR(200) NOT NULL, user_id VARCHAR(200) NOT NULL, endpoint_policy VARCHAR(200) NOT NULL, idempotency_key_digest VARCHAR(64) NOT NULL, request_fingerprint VARCHAR(64) NOT NULL, resource_type VARCHAR(200) NOT NULL, resource_id VARCHAR(200) NOT NULL, response_json LONGTEXT NOT NULL, created_at_ms BIGINT NOT NULL, PRIMARY KEY (tenant_id, user_id, endpoint_policy, idempotency_key_digest), INDEX idx_guard_management_receipts_created (created_at_ms))",
+    "CREATE TABLE IF NOT EXISTS guard_management_operation_receipts (receipt_id VARCHAR(200) NOT NULL UNIQUE, tenant_id VARCHAR(200) NOT NULL, user_id VARCHAR(200) NOT NULL, authorization_revision VARCHAR(256) NOT NULL, endpoint_policy VARCHAR(200) NOT NULL, idempotency_key_digest VARCHAR(64) NOT NULL, request_fingerprint VARCHAR(64) NOT NULL, resource_type VARCHAR(200) NOT NULL, resource_id VARCHAR(200) NOT NULL, response_json LONGTEXT NOT NULL, created_at_ms BIGINT NOT NULL, PRIMARY KEY (tenant_id, user_id, endpoint_policy, idempotency_key_digest), INDEX idx_guard_management_receipts_created (created_at_ms))",
 ];
+
+#[cfg(test)]
+pub(crate) struct TestPostgresDatabase {
+    dsn: String,
+    schema: String,
+    database: HostDatabase,
+}
+
+#[cfg(test)]
+impl TestPostgresDatabase {
+    pub(crate) async fn open() -> Option<Self> {
+        let dsn = non_empty_environment("PRAXIS_GUARD_TEST_POSTGRES_DSN")?;
+        validate_dsn(DatabaseDriver::Postgres, Some(&dsn)).expect("test PostgreSQL DSN is invalid");
+        let mut suffix = [0_u8; 8];
+        getrandom::fill(&mut suffix).expect("test schema randomness");
+        let schema = format!("guard_test_{}", hex::encode(suffix));
+        assert!(valid_schema(&schema));
+
+        sqlx::any::install_default_drivers();
+        let admin = AnyPoolOptions::new()
+            .max_connections(1)
+            .connect(&dsn)
+            .await
+            .expect("test PostgreSQL is unavailable");
+        sqlx::query(AssertSqlSafe(format!("CREATE SCHEMA \"{schema}\"")))
+            .execute(&admin)
+            .await
+            .expect("test schema setup failed");
+        admin.close().await;
+
+        let database = HostDatabase::open(DatabaseConfig::postgres_for_test(
+            dsn.clone(),
+            Some(schema.clone()),
+        ))
+        .await
+        .expect("Guard PostgreSQL test database open failed");
+        Some(Self {
+            dsn,
+            schema,
+            database,
+        })
+    }
+
+    pub(crate) fn database(&self) -> HostDatabase {
+        self.database.clone()
+    }
+
+    pub(crate) async fn reopen(&mut self) -> HostDatabase {
+        self.database.pool().close().await;
+        self.database = HostDatabase::open(DatabaseConfig::postgres_for_test(
+            self.dsn.clone(),
+            Some(self.schema.clone()),
+        ))
+        .await
+        .expect("Guard PostgreSQL test database reopen failed");
+        self.database.clone()
+    }
+
+    pub(crate) async fn cleanup(self) {
+        assert!(self.schema.starts_with("guard_test_") && valid_schema(&self.schema));
+        self.database.pool().close().await;
+        let admin = AnyPoolOptions::new()
+            .max_connections(1)
+            .connect(&self.dsn)
+            .await
+            .expect("test PostgreSQL cleanup connection failed");
+        sqlx::query(AssertSqlSafe(format!(
+            "DROP SCHEMA \"{}\" CASCADE",
+            self.schema
+        )))
+        .execute(&admin)
+        .await
+        .expect("test schema cleanup failed");
+        admin.close().await;
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -523,6 +618,61 @@ mod tests {
         let debug = format!("{config:?}");
         assert!(!debug.contains("do-not-leak"));
         assert!(debug.contains("[redacted]"));
+    }
+
+    #[test]
+    fn from_parts_rejects_non_postgres_drivers_app_db_path_and_invalid_dsns() {
+        for driver in ["sqlite", "sqlite3", "mysql", "tidb", "mariadb", ""] {
+            assert!(
+                DatabaseConfig::from_parts(
+                    Some(driver),
+                    None,
+                    Some("postgres://user:pass@127.0.0.1:5432/guard".to_owned()),
+                    None,
+                )
+                .is_err(),
+                "driver {driver} should be rejected"
+            );
+        }
+        assert!(
+            DatabaseConfig::from_parts(
+                Some("postgres"),
+                Some("/tmp/guard.db"),
+                Some("postgres://user:pass@127.0.0.1:5432/guard".to_owned()),
+                None,
+            )
+            .is_err()
+        );
+        for dsn in [
+            "sqlite:///tmp/guard.db",
+            "mysql://user:pass@127.0.0.1:3306/guard",
+            "http://127.0.0.1:5432/guard",
+            "postgres://127.0.0.1:5432/",
+        ] {
+            assert!(
+                DatabaseConfig::from_parts(Some("postgres"), None, Some(dsn.to_owned()), None)
+                    .is_err(),
+                "DSN {dsn} should be rejected"
+            );
+        }
+        assert!(
+            DatabaseConfig::from_parts(
+                Some("postgres"),
+                None,
+                Some("postgres://user:pass@127.0.0.1:5432/guard".to_owned()),
+                Some("bad-schema!".to_owned()),
+            )
+            .is_err()
+        );
+        assert!(
+            DatabaseConfig::from_parts(
+                Some("postgres"),
+                None,
+                Some("postgresql://user:pass@127.0.0.1:5432/guard".to_owned()),
+                Some("guard_schema".to_owned()),
+            )
+            .is_ok()
+        );
     }
 
     #[test]
@@ -577,6 +727,7 @@ mod tests {
                 },
                 crate::store::ManagementWriteContext {
                     user_id: "database-contract",
+                    authorization_revision: "authorization-revision-1",
                     endpoint_policy: "guard.policy_release.create",
                     idempotency_key_digest: &idempotency_key_digest,
                     request_fingerprint: &request_fingerprint,

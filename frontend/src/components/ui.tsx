@@ -1,0 +1,205 @@
+import * as AlertPrimitive from "@radix-ui/react-alert-dialog";
+import * as DialogPrimitive from "@radix-ui/react-dialog";
+import * as SelectPrimitive from "@radix-ui/react-select";
+import { Check, ChevronDown, X } from "lucide-react";
+import React, {
+  type ButtonHTMLAttributes,
+  type ChangeEvent,
+  type InputHTMLAttributes,
+  type ReactNode,
+  type SelectHTMLAttributes,
+  type TextareaHTMLAttributes,
+} from "react";
+
+const EMPTY_SELECT_VALUE = "__praxis_empty__";
+
+export interface SelectOptionProps {
+  value: string | number;
+  disabled?: boolean;
+  children?: ReactNode;
+}
+
+export function SelectOption(_props: SelectOptionProps) {
+  return null;
+}
+
+interface ParsedSelectOption {
+  value: string;
+  label: ReactNode;
+  disabled?: boolean;
+}
+
+function encodeSelectValue(value: string | number | readonly string[] | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const text = Array.isArray(value) ? String(value[0] ?? "") : String(value);
+  return text === "" ? EMPTY_SELECT_VALUE : text;
+}
+
+function decodeSelectValue(value: string): string {
+  return value === EMPTY_SELECT_VALUE ? "" : value;
+}
+
+function collectSelectOptions(children: ReactNode): ParsedSelectOption[] {
+  const options: ParsedSelectOption[] = [];
+  React.Children.forEach(children, (child) => {
+    if (!React.isValidElement(child)) return;
+    if (child.type === React.Fragment) {
+      const fragmentProps = child.props as { children?: ReactNode };
+      options.push(...collectSelectOptions(fragmentProps.children));
+      return;
+    }
+    if (child.type === "option" || child.type === SelectOption) {
+      const optionProps = child.props as {
+        value?: string | number;
+        disabled?: boolean;
+        children?: ReactNode;
+      };
+      const rawValue = optionProps.value !== undefined
+        ? String(optionProps.value)
+        : typeof optionProps.children === "string" || typeof optionProps.children === "number"
+          ? String(optionProps.children)
+          : "";
+      options.push({
+        value: rawValue,
+        label: optionProps.children ?? rawValue,
+        disabled: optionProps.disabled,
+      });
+    }
+  });
+  return options;
+}
+
+export function Button({ className = "", variant = "default", ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: "default" | "primary" | "danger" | "ghost" }) {
+  return <button className={`pg-button pg-button-${variant} ${className}`.trim()} {...props} />;
+}
+
+export function Input({ className = "", ...props }: InputHTMLAttributes<HTMLInputElement>) {
+  return <input className={`pg-input ${className}`.trim()} {...props} />;
+}
+
+export interface SelectProps extends Omit<SelectHTMLAttributes<HTMLSelectElement>, "size"> {
+  onValueChange?: (value: string) => void;
+  placeholder?: string;
+}
+
+export function Select({
+  className = "",
+  value,
+  defaultValue,
+  onChange,
+  onValueChange,
+  disabled,
+  required,
+  name,
+  id,
+  placeholder,
+  children,
+  "aria-label": ariaLabel,
+  "aria-labelledby": ariaLabelledBy,
+  "aria-describedby": ariaDescribedBy,
+  "aria-invalid": ariaInvalid,
+  title,
+  tabIndex,
+  autoFocus,
+}: SelectProps) {
+  const options = collectSelectOptions(children);
+  const encodedValue = encodeSelectValue(value);
+  const encodedDefaultValue = encodeSelectValue(defaultValue);
+
+  function handleValueChange(next: string) {
+    const decoded = decodeSelectValue(next);
+    onValueChange?.(decoded);
+    if (onChange) {
+      const event = {
+        target: { value: decoded, name: name ?? "" },
+        currentTarget: { value: decoded, name: name ?? "" },
+      } as ChangeEvent<HTMLSelectElement>;
+      onChange(event);
+    }
+  }
+
+  return (
+    <SelectPrimitive.Root
+      value={encodedValue}
+      defaultValue={encodedDefaultValue}
+      onValueChange={handleValueChange}
+      disabled={disabled}
+      required={required}
+      name={name}
+    >
+      <SelectPrimitive.Trigger
+        id={id}
+        className={`pg-input pg-select ${className}`.trim()}
+        aria-label={ariaLabel}
+        aria-labelledby={ariaLabelledBy}
+        aria-describedby={ariaDescribedBy}
+        aria-invalid={ariaInvalid}
+        title={title}
+        tabIndex={tabIndex}
+        autoFocus={autoFocus}
+      >
+        <SelectPrimitive.Value placeholder={placeholder} />
+        <SelectPrimitive.Icon className="pg-select-icon">
+          <ChevronDown aria-hidden="true" size={15} />
+        </SelectPrimitive.Icon>
+      </SelectPrimitive.Trigger>
+      <SelectPrimitive.Portal>
+        <SelectPrimitive.Content className="pg-select-content" position="popper" sideOffset={4}>
+          <SelectPrimitive.Viewport className="pg-select-viewport">
+            {options.map((option, index) => {
+              const itemValue = encodeSelectValue(option.value) ?? EMPTY_SELECT_VALUE;
+              return (
+                <SelectPrimitive.Item
+                  key={`${itemValue}-${index}`}
+                  value={itemValue}
+                  disabled={option.disabled}
+                  className="pg-select-item"
+                >
+                  <SelectPrimitive.ItemIndicator className="pg-select-indicator">
+                    <Check aria-hidden="true" size={14} />
+                  </SelectPrimitive.ItemIndicator>
+                  <SelectPrimitive.ItemText>{option.label}</SelectPrimitive.ItemText>
+                </SelectPrimitive.Item>
+              );
+            })}
+          </SelectPrimitive.Viewport>
+        </SelectPrimitive.Content>
+      </SelectPrimitive.Portal>
+    </SelectPrimitive.Root>
+  );
+}
+
+export function Textarea({ className = "", ...props }: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  return <textarea className={`pg-input pg-textarea ${className}`.trim()} {...props} />;
+}
+
+export function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  return <label className="pg-field"><span>{label}</span>{children}{hint ? <small>{hint}</small> : null}</label>;
+}
+
+export function Dialog({ open, onOpenChange, children }: { open: boolean; onOpenChange(open: boolean): void; children: ReactNode }) {
+  return <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>{children}</DialogPrimitive.Root>;
+}
+
+export function DialogContent({ title, description, closeLabel, kind = "modal", children }: { title: string; description: string; closeLabel: string; kind?: "modal" | "drawer"; children: ReactNode }) {
+  return <DialogPrimitive.Portal>
+    <DialogPrimitive.Overlay className="pg-overlay" />
+    <DialogPrimitive.Content className={`pg-dialog pg-dialog-${kind}`}>
+      <header><div><DialogPrimitive.Title>{title}</DialogPrimitive.Title><DialogPrimitive.Description>{description}</DialogPrimitive.Description></div><DialogPrimitive.Close asChild><Button variant="ghost" aria-label={closeLabel}><X size={18} aria-hidden="true" /></Button></DialogPrimitive.Close></header>
+      <div className="pg-dialog-body">{children}</div>
+    </DialogPrimitive.Content>
+  </DialogPrimitive.Portal>;
+}
+
+export function ConfirmDialog({ open, title, description, cancel, confirm, danger = false, busy = false, children, onOpenChange, onConfirm }: { open: boolean; title: string; description: string; cancel: string; confirm: string; danger?: boolean; busy?: boolean; children?: ReactNode; onOpenChange(open: boolean): void; onConfirm(): void }) {
+  return <AlertPrimitive.Root open={open} onOpenChange={onOpenChange}><AlertPrimitive.Portal>
+    <AlertPrimitive.Overlay className="pg-overlay" />
+    <AlertPrimitive.Content className="pg-alert">
+      <AlertPrimitive.Title>{title}</AlertPrimitive.Title><AlertPrimitive.Description>{description}</AlertPrimitive.Description>
+      {children}
+      <div className="pg-dialog-actions"><AlertPrimitive.Cancel asChild><Button disabled={busy}>{cancel}</Button></AlertPrimitive.Cancel><Button variant={danger ? "danger" : "primary"} disabled={busy} onClick={onConfirm}>{confirm}</Button></div>
+    </AlertPrimitive.Content>
+  </AlertPrimitive.Portal></AlertPrimitive.Root>;
+}
+
+export function Code({ children }: { children: ReactNode }) { return <code className="pg-code">{children}</code>; }

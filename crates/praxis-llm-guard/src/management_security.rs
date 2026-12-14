@@ -1,6 +1,7 @@
 use crate::{
     auth::HumanPrincipal,
     database::{DatabaseDialect, HostDatabase},
+    store::BoxFuture,
 };
 use anyhow::{Result, anyhow, bail};
 use praxis_protocol::management_axum::{
@@ -17,9 +18,30 @@ use std::{
 const MAXIMUM_CAS_ATTEMPTS: usize = 8;
 const MAXIMUM_SECURITY_EVENTS_PER_MINUTE: usize = 512;
 
+pub trait ManagementSecurityRepository: Send + Sync {
+    fn allow_once<'a>(
+        &'a self,
+        principal: &'a HumanPrincipal,
+        policy: &'a ManagementEndpointSecurityPolicy,
+    ) -> BoxFuture<'a, Result<Option<RateLimitDecision>>>;
+
+    fn persist_event(&self, event: ManagementRejectionEvent) -> BoxFuture<'_, Result<()>>;
+}
+
+#[derive(Clone)]
+pub struct PostgresManagementSecurityRepository {
+    database: HostDatabase,
+}
+
+impl PostgresManagementSecurityRepository {
+    pub const fn new(database: HostDatabase) -> Self {
+        Self { database }
+    }
+}
+
 #[derive(Clone)]
 pub struct ManagementSecurity {
-    database: HostDatabase,
+    repository: Arc<dyn ManagementSecurityRepository>,
     sampler: Arc<Mutex<SecurityEventSampler>>,
 }
 
@@ -31,8 +53,14 @@ pub struct RateLimitDecision {
 
 impl ManagementSecurity {
     pub fn new(database: HostDatabase) -> Self {
-        Self {
+        Self::with_repository(Arc::new(PostgresManagementSecurityRepository::new(
             database,
+        )))
+    }
+
+    pub fn with_repository(repository: Arc<dyn ManagementSecurityRepository>) -> Self {
+        Self {
+            repository,
             sampler: Arc::new(Mutex::new(SecurityEventSampler::new())),
         }
     }
@@ -51,7 +79,7 @@ impl ManagementSecurity {
             bail!("Guard management rate limit request is invalid");
         }
         for _ in 0..MAXIMUM_CAS_ATTEMPTS {
-            match self.allow_once(principal, policy).await? {
+            match self.repository.allow_once(principal, policy).await? {
                 Some(decision) => return Ok(decision),
                 None => continue,
             }
@@ -98,7 +126,37 @@ impl ManagementSecurity {
         .await
     }
 
-    async fn allow_once(
+    async fn record_event(&self, event: ManagementRejectionEvent) -> Result<()> {
+        if !self.should_record(&event) {
+            return Ok(());
+        }
+        self.repository.persist_event(event).await
+    }
+
+    fn should_record(&self, event: &ManagementRejectionEvent) -> bool {
+        let Ok(mut sampler) = self.sampler.lock() else {
+            return false;
+        };
+        sampler.admit(event)
+    }
+}
+
+impl ManagementSecurityRepository for PostgresManagementSecurityRepository {
+    fn allow_once<'a>(
+        &'a self,
+        principal: &'a HumanPrincipal,
+        policy: &'a ManagementEndpointSecurityPolicy,
+    ) -> BoxFuture<'a, Result<Option<RateLimitDecision>>> {
+        Box::pin(self.allow_once_inner(principal, policy))
+    }
+
+    fn persist_event(&self, event: ManagementRejectionEvent) -> BoxFuture<'_, Result<()>> {
+        Box::pin(self.persist_event_inner(event))
+    }
+}
+
+impl PostgresManagementSecurityRepository {
+    async fn allow_once_inner(
         &self,
         principal: &HumanPrincipal,
         policy: &ManagementEndpointSecurityPolicy,
@@ -207,10 +265,11 @@ impl ManagementSecurity {
         now: i64,
     ) -> Result<()> {
         let sql = match self.database.dialect() {
+            #[cfg(test)]
             DatabaseDialect::MySql => {
                 "INSERT IGNORE INTO guard_management_rate_limit_buckets (tenant_id, user_id, endpoint_policy, window_started_at_ms, request_count, revision, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?)".to_owned()
             }
-            DatabaseDialect::Sqlite | DatabaseDialect::Postgres => self.database.dialect().render(
+            _ => self.database.dialect().render(
                 "INSERT INTO guard_management_rate_limit_buckets (tenant_id, user_id, endpoint_policy, window_started_at_ms, request_count, revision, updated_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (tenant_id, user_id, endpoint_policy) DO NOTHING",
             ),
         };
@@ -228,10 +287,7 @@ impl ManagementSecurity {
         Ok(())
     }
 
-    async fn record_event(&self, event: ManagementRejectionEvent) -> Result<()> {
-        if !self.should_record(&event) {
-            return Ok(());
-        }
+    async fn persist_event_inner(&self, event: ManagementRejectionEvent) -> Result<()> {
         let now = database_now_millis_pool(&self.database).await?;
         let mut random = [0_u8; 16];
         getrandom::fill(&mut random)
@@ -255,13 +311,6 @@ impl ManagementSecurity {
             .await
             .map_err(|_| anyhow!("Guard management security event persistence failed"))?;
         Ok(())
-    }
-
-    fn should_record(&self, event: &ManagementRejectionEvent) -> bool {
-        let Ok(mut sampler) = self.sampler.lock() else {
-            return false;
-        };
-        sampler.admit(event)
     }
 }
 
@@ -346,12 +395,14 @@ async fn database_now_millis_pool(database: &HostDatabase) -> Result<i64> {
 
 const fn database_time_statement(dialect: DatabaseDialect) -> &'static str {
     match dialect {
+        #[cfg(test)]
         DatabaseDialect::Sqlite => {
             "SELECT CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)"
         }
         DatabaseDialect::Postgres => {
             "SELECT CAST(EXTRACT(EPOCH FROM clock_timestamp()) * 1000 AS BIGINT)"
         }
+        #[cfg(test)]
         DatabaseDialect::MySql => {
             "SELECT CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3)) * 1000 AS SIGNED)"
         }

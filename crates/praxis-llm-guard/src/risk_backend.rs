@@ -3,12 +3,15 @@ use crate::{
         EvaluateConversationMessageRequest, RISK_SIGNAL_CONTRACT_VERSION, RiskSignalRequest,
         RiskSignalResponse,
     },
-    secure_file,
+    network_policy, secure_file,
 };
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HeaderMap};
 use serde::{Deserialize, Serialize};
-use std::{net::IpAddr, path::Path, time::Duration};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 use tokio::task::JoinSet;
 use url::Url;
 use zeroize::Zeroizing;
@@ -19,12 +22,12 @@ const MAX_CLASSIFIER_RESPONSE_BYTES: usize = 1 << 20;
 const MAX_CLASSIFIER_TEXT_BYTES: usize = 4 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(crate) enum BackendKind {
     Classifier,
     SafetyModel,
 }
 
-impl Kind {
+impl BackendKind {
     fn name(self) -> &'static str {
         match self {
             Self::Classifier => "classifier",
@@ -40,10 +43,10 @@ enum Backend {
 }
 
 impl Backend {
-    fn kind(&self) -> Kind {
+    fn kind(&self) -> BackendKind {
         match self {
-            Self::Classifier(_) => Kind::Classifier,
-            Self::SafetyModel(_) => Kind::SafetyModel,
+            Self::Classifier(_) => BackendKind::Classifier,
+            Self::SafetyModel(_) => BackendKind::SafetyModel,
         }
     }
 
@@ -97,6 +100,26 @@ pub struct Signal {
 pub struct Outcome {
     pub signals: Vec<Signal>,
     pub warnings: Vec<String>,
+    pub observations: Vec<BackendObservation>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct BackendObservation {
+    pub kind: BackendKind,
+    pub success: bool,
+    pub latency_millis: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct MonitoringProfile {
+    pub classifier_required: Option<bool>,
+    pub safety_model_required: Option<bool>,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("a required Guard risk backend is unavailable")]
+pub struct RequiredBackendUnavailable {
+    pub observations: Vec<BackendObservation>,
 }
 
 pub struct RiskBackends {
@@ -140,45 +163,67 @@ impl RiskBackends {
         Ok(Self { backends })
     }
 
-    pub async fn evaluate(&self, input: &EvaluateConversationMessageRequest) -> Result<Outcome> {
+    pub async fn evaluate(
+        &self,
+        input: &EvaluateConversationMessageRequest,
+    ) -> std::result::Result<Outcome, RequiredBackendUnavailable> {
         let mut tasks = JoinSet::new();
         for (index, backend) in self.backends.iter().cloned().enumerate() {
             let input = input.clone();
             tasks.spawn(async move {
+                let started_at = Instant::now();
                 let result = backend.evaluate(&input).await;
-                (index, backend, result)
+                let latency_millis =
+                    u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                (index, backend, result, latency_millis)
             });
         }
         let mut results = Vec::with_capacity(self.backends.len());
         while let Some(result) = tasks.join_next().await {
-            results.push(result.context("join Guard risk backend")?);
+            let Ok(result) = result else {
+                return Err(RequiredBackendUnavailable {
+                    observations: Vec::new(),
+                });
+            };
+            results.push(result);
         }
-        results.sort_by_key(|(index, _, _)| *index);
+        results.sort_by_key(|(index, _, _, _)| *index);
         let mut outcome = Outcome::default();
-        let mut required_failures = Vec::new();
-        for (_, backend, result) in results {
+        let mut required_failure = false;
+        for (_, backend, result, latency_millis) in results {
+            outcome.observations.push(BackendObservation {
+                kind: backend.kind(),
+                success: result.is_ok(),
+                latency_millis,
+            });
             match result {
                 Ok(signal) => outcome.signals.push(signal),
-                Err(error) if backend.required() => {
-                    required_failures.push(format!(
-                        "{} {}: {error:#}",
-                        backend.kind().name(),
-                        backend.release_id()
-                    ));
-                }
+                Err(_) if backend.required() => required_failure = true,
                 Err(_) => outcome
                     .warnings
                     .push(format!("{}_unavailable", backend.kind().name())),
             }
         }
-        if !required_failures.is_empty() {
-            bail!(
-                "required Guard risk backend is unavailable: {}",
-                required_failures.join("; ")
-            );
+        if required_failure {
+            return Err(RequiredBackendUnavailable {
+                observations: outcome.observations,
+            });
         }
         outcome.warnings.sort();
         Ok(outcome)
+    }
+
+    pub fn monitoring_profile(&self) -> MonitoringProfile {
+        let mut profile = MonitoringProfile::default();
+        for backend in &self.backends {
+            match backend.kind() {
+                BackendKind::Classifier => profile.classifier_required = Some(backend.required()),
+                BackendKind::SafetyModel => {
+                    profile.safety_model_required = Some(backend.required())
+                }
+            }
+        }
+        profile
     }
 
     pub fn release_identities(&self) -> Vec<String> {
@@ -191,16 +236,16 @@ impl RiskBackends {
 
 impl ClassifierBackend {
     fn new(configuration: ClassifierConfiguration) -> Result<Self> {
-        validate_release_id(Kind::Classifier, &configuration.release_id)?;
-        let endpoint = parse_endpoint(Kind::Classifier, &configuration.endpoint, true)?;
-        validate_timeout(Kind::Classifier, configuration.timeout_ms)?;
+        validate_release_id(BackendKind::Classifier, &configuration.release_id)?;
+        let endpoint = parse_endpoint(BackendKind::Classifier, &configuration.endpoint, true)?;
+        validate_timeout(BackendKind::Classifier, configuration.timeout_ms)?;
         let token = configuration
             .token_file
             .as_deref()
             .map(Path::new)
             .map(read_token)
             .transpose()?;
-        let client = http_client(configuration.timeout_ms)?;
+        let client = http_client(configuration.timeout_ms, &endpoint)?;
         Ok(Self {
             release_id: configuration.release_id,
             endpoint,
@@ -260,12 +305,13 @@ impl ClassifierBackend {
 
 impl RiskSignalBackend {
     fn new(configuration: RiskSignalBackendConfiguration) -> Result<Self> {
-        validate_release_id(Kind::SafetyModel, &configuration.release_id)?;
-        let mut endpoint = parse_endpoint(Kind::SafetyModel, &configuration.endpoint, false)?;
+        validate_release_id(BackendKind::SafetyModel, &configuration.release_id)?;
+        let mut endpoint =
+            parse_endpoint(BackendKind::SafetyModel, &configuration.endpoint, false)?;
         endpoint.set_path("/v1/conversation-messages/classify");
-        validate_timeout(Kind::SafetyModel, configuration.timeout_ms)?;
+        validate_timeout(BackendKind::SafetyModel, configuration.timeout_ms)?;
         let token = read_token(Path::new(&configuration.token_file))?;
-        let client = http_client(configuration.timeout_ms)?;
+        let client = http_client(configuration.timeout_ms, &endpoint)?;
         Ok(Self {
             release_id: configuration.release_id,
             endpoint,
@@ -331,7 +377,7 @@ impl RiskSignalBackend {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Configuration {
     contract_version: String,
@@ -339,7 +385,7 @@ struct Configuration {
     safety_model: Option<RiskSignalBackendConfiguration>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ClassifierConfiguration {
     release_id: String,
@@ -349,7 +395,7 @@ struct ClassifierConfiguration {
     required: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RiskSignalBackendConfiguration {
     release_id: String,
@@ -466,21 +512,21 @@ fn softmax(values: Vec<(String, f64)>) -> Result<Vec<(String, f64)>> {
         .collect())
 }
 
-fn validate_release_id(kind: Kind, release_id: &str) -> Result<()> {
+fn validate_release_id(kind: BackendKind, release_id: &str) -> Result<()> {
     if !valid_identifier(release_id, 80) {
         bail!("{} release_id is invalid", kind.name());
     }
     Ok(())
 }
 
-fn validate_timeout(kind: Kind, timeout_ms: i32) -> Result<()> {
+fn validate_timeout(kind: BackendKind, timeout_ms: i32) -> Result<()> {
     if !(100..=4000).contains(&timeout_ms) {
         bail!("{} timeout_ms must be between 100 and 4000", kind.name());
     }
     Ok(())
 }
 
-fn parse_endpoint(kind: Kind, value: &str, allow_path: bool) -> Result<Url> {
+fn parse_endpoint(kind: BackendKind, value: &str, allow_path: bool) -> Result<Url> {
     let endpoint =
         Url::parse(value.trim()).with_context(|| format!("{} endpoint is invalid", kind.name()))?;
     if !matches!(endpoint.scheme(), "http" | "https")
@@ -493,14 +539,17 @@ fn parse_endpoint(kind: Kind, value: &str, allow_path: bool) -> Result<Url> {
     {
         bail!("{} endpoint is invalid", kind.name());
     }
-    if endpoint.scheme() == "http" && !loopback_host(endpoint.host_str().unwrap_or_default()) {
+    let allow_loopback = network_policy::loopback_host(endpoint.host_str().unwrap_or_default());
+    if endpoint.scheme() == "http" && !allow_loopback {
         bail!("{} endpoint must use HTTPS outside loopback", kind.name());
     }
+    network_policy::validate_endpoint_address(&endpoint, allow_loopback)?;
     Ok(endpoint)
 }
 
-fn http_client(timeout_ms: i32) -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
+fn http_client(timeout_ms: i32, endpoint: &Url) -> Result<reqwest::Client> {
+    let allow_loopback = network_policy::loopback_host(endpoint.host_str().unwrap_or_default());
+    Ok(network_policy::client_builder(allow_loopback)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_millis((timeout_ms as u64).min(1000)))
@@ -588,13 +637,6 @@ fn valid_identifier(value: &str, maximum: usize) -> bool {
         && !value
             .chars()
             .any(|value| matches!(value, '\r' | '\n' | '\0' | '|' | ';'))
-}
-
-fn loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost")
-        || host
-            .parse::<IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
 }
 
 #[cfg(test)]

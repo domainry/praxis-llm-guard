@@ -15,6 +15,8 @@ pub struct Config {
     pub identity_endpoint: Url,
     pub identity_issuer: String,
     pub identity_trust_bundle_file: PathBuf,
+    pub browser_application_credential_file: Option<PathBuf>,
+    pub browser_cookie_secure: bool,
     pub permission_catalog_tenant_id: String,
     pub workload_key_id: String,
     pub workload_private_key_file: PathBuf,
@@ -26,7 +28,7 @@ impl Config {
     pub fn from_environment() -> Result<Self> {
         let data_dir = optional_path("PRAXIS_LLM_GUARD_DATA_DIR")?.unwrap_or_else(default_data_dir);
         let data_dir = absolute(data_dir)?;
-        let database = DatabaseConfig::from_environment(data_dir.join("guard.db"))?;
+        let database = DatabaseConfig::from_environment()?;
         let signing_key_file = absolute(
             optional_path("PRAXIS_LLM_GUARD_SIGNING_KEY_FILE")?
                 .unwrap_or_else(|| data_dir.join("admission-signing.key")),
@@ -44,6 +46,19 @@ impl Config {
             absolute(required_path("PRAXIS_LLM_GUARD_WORKLOAD_PRIVATE_KEY_FILE")?)?;
         let development_http_hosts = list("PRAXIS_LLM_GUARD_DEVELOPMENT_HTTP_HOSTS")?;
         let management_origins = origins("PRAXIS_LLM_GUARD_MANAGEMENT_ORIGINS")?;
+        let browser_application_credential_file =
+            optional_path("PRAXIS_LLM_GUARD_BROWSER_APPLICATION_CREDENTIAL_FILE")?
+                .map(absolute)
+                .transpose()?;
+        let identity_host = identity_endpoint
+            .host_str()
+            .ok_or_else(|| anyhow::anyhow!("PRAXIS_IDENTITY_ENDPOINT host is required"))?;
+        let development_identity = development_http_hosts.contains(identity_host);
+        if browser_application_credential_file.is_none() && !development_identity {
+            bail!(
+                "PRAXIS_LLM_GUARD_BROWSER_APPLICATION_CREDENTIAL_FILE is required outside explicit development hosts"
+            );
+        }
         let host = env::var("PRAXIS_LLM_GUARD_LISTEN_HOST")
             .unwrap_or_else(|_| "127.0.0.1".to_owned())
             .trim()
@@ -63,6 +78,8 @@ impl Config {
             identity_endpoint,
             identity_issuer,
             identity_trust_bundle_file,
+            browser_application_credential_file,
+            browser_cookie_secure: !development_identity,
             permission_catalog_tenant_id,
             workload_key_id,
             workload_private_key_file,

@@ -24,9 +24,12 @@ sha2.workspace = true
 sqlx.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
-time = { version = "0.3", features = ["parsing"] }
+time = { version = "0.3", features = ["formatting", "parsing"] }
 tokio.workspace = true
 url.workspace = true
 zeroize = "1"
-praxis-protocol = { git = "https://github.com/domainry/praxis-protocol.git", tag = "v9.5.0", version = "9.5.0", features = ["management-axum"] }
+praxis-protocol = { git = "https://github.com/domainry/praxis-protocol", rev = "874992798d82fd13dc0118d3aff0501ae3a2c965", version = "9.6.0", features = ["management-axum"] }
 
+
+[dev-dependencies]
+sqlx = { workspace = true, features = ["sqlite", "mysql"] }
