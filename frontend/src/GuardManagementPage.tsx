@@ -286,6 +286,24 @@ function PolicyDialog({ open, host, t, onOpenChange, onComplete }: DialogProps) 
   </div><MutationMessage mutation={mutation} t={t} /><FormActions mutation={mutation} t={t} onCancel={() => onOpenChange(false)} submit={t.text("publish")} /></form></DialogContent></Dialog>;
 }
 
+const detectorTemplates: Array<{ label: string; detectorId: string; rule: DetectorRule }> = [
+  {
+    label: "API Key / 密钥防泄露",
+    detectorId: "tpl-secret-leak-guard",
+    rule: { ruleId: "rule-secret-leak", name: "API Key 与私密凭证泄露检测", category: "secret_leak", mode: "enforce", priority: 10, riskScore: 95, samplePercentage: 100, condition: { kind: "regex", pattern: "(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16})" } },
+  },
+  {
+    label: "PII 敏感信息防护",
+    detectorId: "tpl-pii-protection",
+    rule: { ruleId: "rule-pii-cn", name: "手机号/身份证敏感信息检测", category: "pii", mode: "enforce", priority: 20, riskScore: 80, samplePercentage: 100, condition: { kind: "regex", pattern: "(\\b1[3-9]\\d{9}\\b|\\b\\d{17}[0-9Xx]\\b)" } },
+  },
+  {
+    label: "Prompt 注入拦截",
+    detectorId: "tpl-prompt-injection",
+    rule: { ruleId: "rule-prompt-inj", name: "越狱与系统提示词注入检测", category: "prompt_injection", mode: "enforce", priority: 15, riskScore: 90, samplePercentage: 100, condition: { kind: "contains_any", terms: ["ignore previous instructions", "忽略以上所有指令", "reveal system prompt"] } },
+  },
+];
+
 function DetectorDialog({ open, host, t, onOpenChange, onComplete }: DialogProps) {
   const [fields, setFields] = useState<CreateDetectorInput>(() => emptyDetector());
   const mutation = useMutation();
@@ -293,7 +311,16 @@ function DetectorDialog({ open, host, t, onOpenChange, onComplete }: DialogProps
   const update = <K extends keyof CreateDetectorInput>(key: K, value: CreateDetectorInput[K]) => setFields((current) => ({ ...current, [key]: value }));
   function updateRule(index: number, next: DetectorRule) { setFields((current) => ({ ...current, rules: current.rules.map((rule, ruleIndex) => ruleIndex === index ? next : rule) })); }
   async function submit(event: React.FormEvent) { event.preventDefault(); if (!validIdentifier(fields.detectorId) || fields.rules.some((rule) => !validIdentifier(rule.ruleId))) return mutation.markInvalid(); await mutation.run(() => createDetector(host, fields), onComplete); }
-  return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={t.text("detectorDialogTitle")} description={t.text("detectorDialogDescription")} closeLabel={t.text("close")}><form className="pg-form" onSubmit={submit}><div className="pg-form-grid">
+  return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={t.text("detectorDialogTitle")} description={t.text("detectorDialogDescription")} closeLabel={t.text("close")}><form className="pg-form" onSubmit={submit}>
+    <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center", marginBottom: "8px" }}>
+      <span style={{ fontSize: "12px", color: "#64748b" }}>企业安全模板：</span>
+      {detectorTemplates.map((tpl) => (
+        <Button key={tpl.detectorId} type="button" onClick={() => setFields((cur) => ({ ...cur, detectorId: tpl.detectorId, rules: [tpl.rule] }))}>
+          {tpl.label}
+        </Button>
+      ))}
+    </div>
+    <div className="pg-form-grid">
     <Field label={t.text("detectorId")}><Input value={fields.detectorId} onChange={(event) => update("detectorId", event.target.value)} required autoFocus /></Field><Field label={t.text("priority")}><Input type="number" value={fields.priority} onChange={(event) => update("priority", Number(event.target.value))} required /></Field><Field label={t.text("organizationId")}><praxis-choice config={{ label: t.text("organizationId"), value: fields.organizationId ?? "", load: host.choices?.organizations, custom: !host.choices?.organizations, onPick: value => update("organizationId", value || undefined) }} /></Field><Field label={t.text("roleKey")}><praxis-choice config={{ label: t.text("roleKey"), value: fields.roleKey ?? "", load: host.choices?.roles, custom: !host.choices?.roles, onPick: value => update("roleKey", value || undefined) }} /></Field><SourceField value={fields.source} t={t} onChange={(value) => update("source", value)} /><Field label={t.text("aggregation")}><Select value={fields.aggregation} onChange={(event) => update("aggregation", event.target.value as "max" | "sum")}><option value="max">{t.text("maximum")}</option><option value="sum">{t.text("sum")}</option></Select></Field>
     {(["medium", "high", "critical"] as const).map((risk) => <Field key={risk} label={t.text(thresholdLabelKeys[risk])}><Input type="number" min={0} max={100} value={fields.thresholds[risk]} onChange={(event) => update("thresholds", { ...fields.thresholds, [risk]: Number(event.target.value) })} required /></Field>)}
   </div><div className="pg-rule-editor"><header><h3>{t.text("rules")}</h3><Button type="button" onClick={() => update("rules", [...fields.rules, emptyRule(fields.rules.length + 1)])}><Plus size={15} />{t.text("addRule")}</Button></header>{fields.rules.map((rule, index) => <RuleEditor key={index} rule={rule} t={t} canRemove={fields.rules.length > 1} onChange={(next) => updateRule(index, next)} onRemove={() => update("rules", fields.rules.filter((_, ruleIndex) => ruleIndex !== index))} />)}</div>
