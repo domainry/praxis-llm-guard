@@ -113,7 +113,7 @@ export function GuardManagementPage({ area, host }: { area: GuardWorkArea; host:
   if (!allowed) return <section className="pg-root"><EmptyState icon={<ShieldCheck />} title={title} message={t.text("noPermission")} /></section>;
   return <section className="pg-root">
     <header className="pg-page-header">
-      <div><h1>{title}</h1><p>{description}</p></div>
+      <div className="praxis-title"><h1>{title}</h1>{description ? <praxis-tip label={title} text={description} /> : null}</div>
       <div className="pg-actions">
         <Button onClick={() => void load()} disabled={state.loading}><RefreshCw size={16} aria-hidden="true" />{t.text("refresh")}</Button>
         {canCreate && <Button variant="primary" onClick={() => setCreateOpen(true)}><Plus size={16} aria-hidden="true" />{area === "policies" ? t.text("createPolicy") : t.text("createDetector")}</Button>}
