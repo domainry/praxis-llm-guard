@@ -174,6 +174,8 @@ pub struct DeactivatePolicyReleaseRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PolicyReleaseList {
+    #[serde(default)]
+    pub total: usize,
     pub items: Vec<PolicyRelease>,
 }
 
@@ -284,6 +286,8 @@ pub struct DetectorRelease {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DetectorReleaseList {
+    #[serde(default)]
+    pub total: usize,
     pub items: Vec<DetectorRelease>,
 }
 

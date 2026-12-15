@@ -30,6 +30,7 @@ export interface Finding {
 }
 
 export interface FindingList { total: number; items: Finding[] }
+export interface ReleaseList<T> { total: number; items: T[] }
 
 export interface RiskDispositions { low: Verdict; medium: Verdict; high: Verdict; critical: Verdict }
 
@@ -128,8 +129,9 @@ const actions = new Set<DispositionAction>(["admit", "admit_sanitized", "reject"
 const outcomes = new Set<ReviewOutcome>(["approve", "reject"]);
 const reasons = new Set<ReviewReason>(["false_positive", "business_exception", "confirmed_threat", "insufficient_context"]);
 
-export async function listFindings(host: PraxisGuardHost, status: FindingStatus, signal?: AbortSignal): Promise<FindingList> {
-  const query = new URLSearchParams({ status, limit: "100" });
+export async function listFindings(host: PraxisGuardHost, status: FindingStatus, page = 1, limit = 20, signal?: AbortSignal): Promise<FindingList> {
+  if (!positiveInteger(page) || !integerRange(limit, 1, 100)) invalidRequest();
+  const query = new URLSearchParams({ status, page: String(page), limit: String(limit) });
   return parseFindingList(await json(await request(host, `${basePath}/security-findings?${query}`, { method: "GET", signal }), 1024 * 1024));
 }
 
@@ -150,10 +152,12 @@ export async function reviewFinding(host: PraxisGuardHost, finding: Finding, out
   }), 64 * 1024);
 }
 
-export async function listPolicies(host: PraxisGuardHost, signal?: AbortSignal): Promise<PolicyRelease[]> {
-  const value = await json(await request(host, `${basePath}/policy-releases`, { method: "GET", signal }), 2 * 1024 * 1024);
-  if (!record(value) || !exactKeys(value, ["items"]) || !Array.isArray(value.items) || value.items.length > 200) invalidResponse();
-  return value.items.map(parsePolicyRelease);
+export async function listPolicies(host: PraxisGuardHost, page = 1, limit = 20, signal?: AbortSignal): Promise<ReleaseList<PolicyRelease>> {
+  if (!positiveInteger(page) || !integerRange(limit, 1, 100)) invalidRequest();
+  const query = new URLSearchParams({ page: String(page), limit: String(limit) });
+  const value = await json(await request(host, `${basePath}/policy-releases?${query}`, { method: "GET", signal }), 2 * 1024 * 1024);
+  if (!record(value) || !exactKeys(value, ["total", "items"]) || !nonNegativeInteger(value.total) || !Array.isArray(value.items) || value.items.length > 100 || value.total < value.items.length) invalidResponse();
+  return { total: value.total, items: value.items.map(parsePolicyRelease) };
 }
 
 export async function createPolicy(host: PraxisGuardHost, input: CreatePolicyInput, signal?: AbortSignal): Promise<PolicyRelease> {
@@ -178,10 +182,12 @@ export async function setPolicyActive(host: PraxisGuardHost, release: PolicyRele
   return setReleaseActive(host, "policy-releases", release.definition.releaseId, release.revision, active, rolloutPercentage, parsePolicyRelease, signal);
 }
 
-export async function listDetectors(host: PraxisGuardHost, signal?: AbortSignal): Promise<DetectorRelease[]> {
-  const value = await json(await request(host, `${basePath}/detector-releases`, { method: "GET", signal }), 4 * 1024 * 1024);
-  if (!record(value) || !exactKeys(value, ["items"]) || !Array.isArray(value.items) || value.items.length > 200) invalidResponse();
-  return value.items.map(parseDetectorRelease);
+export async function listDetectors(host: PraxisGuardHost, page = 1, limit = 20, signal?: AbortSignal): Promise<ReleaseList<DetectorRelease>> {
+  if (!positiveInteger(page) || !integerRange(limit, 1, 100)) invalidRequest();
+  const query = new URLSearchParams({ page: String(page), limit: String(limit) });
+  const value = await json(await request(host, `${basePath}/detector-releases?${query}`, { method: "GET", signal }), 4 * 1024 * 1024);
+  if (!record(value) || !exactKeys(value, ["total", "items"]) || !nonNegativeInteger(value.total) || !Array.isArray(value.items) || value.items.length > 100 || value.total < value.items.length) invalidResponse();
+  return { total: value.total, items: value.items.map(parseDetectorRelease) };
 }
 
 export async function createDetector(host: PraxisGuardHost, input: CreateDetectorInput, signal?: AbortSignal): Promise<DetectorRelease> {

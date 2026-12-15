@@ -146,9 +146,33 @@ impl Authenticator {
         bearer_token: &str,
         operation: HumanOperation,
     ) -> std::result::Result<HumanPrincipal, AuthorizationError> {
+        self.authorize_human_with_audiences(bearer_token, operation, &[SERVICE_AUDIENCE])
+            .await
+    }
+
+    pub async fn authorize_delegated_human(
+        &self,
+        bearer_token: &str,
+        operation: HumanOperation,
+        caller_application_key: &str,
+    ) -> std::result::Result<HumanPrincipal, AuthorizationError> {
+        self.authorize_human_with_audiences(
+            bearer_token,
+            operation,
+            &[SERVICE_AUDIENCE, caller_application_key],
+        )
+        .await
+    }
+
+    async fn authorize_human_with_audiences(
+        &self,
+        bearer_token: &str,
+        operation: HumanOperation,
+        allowed_audiences: &[&str],
+    ) -> std::result::Result<HumanPrincipal, AuthorizationError> {
         let principal = self
             .identity
-            .authorize(bearer_token, operation.permission())
+            .authorize(bearer_token, operation.permission(), allowed_audiences)
             .await?;
         if operation.requires_reauthorization() {
             self.identity

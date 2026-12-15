@@ -106,8 +106,13 @@ pub(super) async fn evaluate(
             "Subject credential is invalid",
         )
     })?;
-    let subject =
-        authorize_human_token(&state, subject_token, HumanOperation::MessageSubmit).await?;
+    let subject = authorize_delegated_human_token(
+        &state,
+        subject_token,
+        HumanOperation::MessageSubmit,
+        &service.application_key,
+    )
+    .await?;
     require_same_tenant(&service, &subject)?;
     Ok(Json(state.service().evaluate(input.bind(&subject)).await?))
 }
@@ -148,14 +153,15 @@ pub(super) async fn consume_admission(
     ))
 }
 
-async fn authorize_human_token(
+async fn authorize_delegated_human_token(
     state: &AppState,
     token: &str,
     operation: HumanOperation,
+    caller_application_key: &str,
 ) -> AppResult<HumanPrincipal> {
     state
         .authenticator()
-        .authorize_human(token, operation)
+        .authorize_delegated_human(token, operation, caller_application_key)
         .await
         .map_err(map_authorization_error)
 }

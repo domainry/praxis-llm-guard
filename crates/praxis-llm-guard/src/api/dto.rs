@@ -234,8 +234,23 @@ pub(super) struct FindingQuery {
     pub(super) status: String,
     #[serde(default = "default_limit")]
     pub(super) limit: usize,
+    #[serde(default = "default_page")]
+    pub(super) page: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReleaseListQuery {
+    #[serde(default = "default_limit")]
+    pub(super) limit: usize,
+    #[serde(default = "default_page")]
+    pub(super) page: usize,
 }
 
 const fn default_limit() -> usize {
     50
+}
+
+const fn default_page() -> usize {
+    1
 }

@@ -2,6 +2,7 @@ use super::{
     AppState,
     dto::{
         ActivateReleaseBody, CreateDetectorReleaseBody, CreatePolicyReleaseBody, FindingQuery,
+        ReleaseListQuery,
         ReviewFindingBody, SecurityFeedbackBody, SimulateMessageBody,
     },
     transport::{map_authorization_error, unique_header},
@@ -100,7 +101,7 @@ pub(super) async fn list_findings(
         authorize_management(&state, &headers, &policy, HumanOperation::FindingRead).await?;
     let findings = state
         .service()
-        .list_findings(&principal.tenant_id, &query.status, query.limit)
+        .list_findings_page(&principal.tenant_id, &query.status, query.limit, query.page)
         .await?;
     Ok(Json(findings.into()))
 }
@@ -243,14 +244,18 @@ pub(super) async fn list_policy_releases(
     State(state): State<AppState>,
     Extension(policy): Extension<ManagementPolicy>,
     headers: HeaderMap,
+    Query(query): Query<ReleaseListQuery>,
 ) -> AppResult<Json<PolicyReleaseListView>> {
     let principal =
         authorize_management(&state, &headers, &policy, HumanOperation::PolicyRead).await?;
     let releases = state
         .service()
-        .list_policy_releases(&principal.tenant_id)
+        .list_policy_releases_page(&principal.tenant_id, query.limit, query.page)
         .await?;
-    Ok(Json(PolicyReleaseListView::new(releases.items)))
+    Ok(Json(PolicyReleaseListView::new(
+        releases.total,
+        releases.items,
+    )))
 }
 
 pub(super) async fn activate_policy_release(
@@ -361,14 +366,18 @@ pub(super) async fn list_detector_releases(
     State(state): State<AppState>,
     Extension(policy): Extension<ManagementPolicy>,
     headers: HeaderMap,
+    Query(query): Query<ReleaseListQuery>,
 ) -> AppResult<Json<DetectorReleaseListView>> {
     let principal =
         authorize_management(&state, &headers, &policy, HumanOperation::DetectorRead).await?;
     let releases = state
         .service()
-        .list_detector_releases(&principal.tenant_id)
+        .list_detector_releases_page(&principal.tenant_id, query.limit, query.page)
         .await?;
-    Ok(Json(DetectorReleaseListView::new(releases.items)))
+    Ok(Json(DetectorReleaseListView::new(
+        releases.total,
+        releases.items,
+    )))
 }
 
 pub(super) async fn activate_detector_release(

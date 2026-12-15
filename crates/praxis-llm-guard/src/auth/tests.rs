@@ -238,6 +238,19 @@ fn service_token_rejects_wrong_audience_grant_expiry_and_unknown_claims() {
 }
 
 #[test]
+fn session_ids_accept_the_full_identity_alphabet_without_relaxing_identifiers() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    for byte in [0xf8, 0xfc] {
+        let session = URL_SAFE_NO_PAD.encode([byte; 32]);
+        assert!(super::identity::valid_session_id(&session));
+        assert!(!super::valid_identifier(&session, 128));
+    }
+    for invalid in ["", "id/part", "id+part", "id=", "id\n", &"x".repeat(129)] {
+        assert!(!super::identity::valid_session_id(invalid));
+    }
+}
+
+#[test]
 fn human_token_audience_rejects_cross_service_and_multi_audience_tokens() {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD;
     let make = |payload: serde_json::Value| {
@@ -246,26 +259,45 @@ fn human_token_audience_rejects_cross_service_and_multi_audience_tokens() {
         format!("{header}.{body}.sig")
     };
     assert!(
-        super::identity::validate_human_token_audience(&make(serde_json::json!({
-            "aud": SERVICE_AUDIENCE
-        })))
+        super::identity::validate_human_token_audience(
+            &make(serde_json::json!({
+                "aud": SERVICE_AUDIENCE
+            })),
+            &[SERVICE_AUDIENCE],
+        )
         .is_ok()
     );
     assert!(
-        super::identity::validate_human_token_audience(&make(serde_json::json!({
-            "aud": [SERVICE_AUDIENCE]
-        })))
+        super::identity::validate_human_token_audience(
+            &make(serde_json::json!({
+                "aud": [SERVICE_AUDIENCE]
+            })),
+            &[SERVICE_AUDIENCE],
+        )
+        .is_ok()
+    );
+    assert!(
+        super::identity::validate_human_token_audience(
+            &make(serde_json::json!({
+                "aud": "praxis-control"
+            })),
+            &[SERVICE_AUDIENCE, "praxis-control"],
+        )
         .is_ok()
     );
     for invalid in [
         make(serde_json::json!({"aud": "praxis-secret"})),
         make(serde_json::json!({"aud": [SERVICE_AUDIENCE, "praxis-secret"]})),
+        make(serde_json::json!({"aud": ["praxis-control", "praxis-secret"]})),
         make(serde_json::json!({"sub": "user-1"})),
         "opaque-non-jwt-token".to_owned(),
     ] {
         assert!(
             matches!(
-                super::identity::validate_human_token_audience(&invalid),
+                super::identity::validate_human_token_audience(
+                    &invalid,
+                    &[SERVICE_AUDIENCE, "praxis-control"],
+                ),
                 Err(AuthorizationError::Invalid)
             ),
             "expected invalid audience rejection for {invalid}"

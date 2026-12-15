@@ -16,6 +16,7 @@ export interface BrokerRequest {
 }
 
 export interface PraxisGuardHost {
+  choices?: Partial<Record<"organizations" | "roles", import("./choice").ChoiceSource>>;
   locale: string;
   hasCapability(capability: string): boolean;
   request(input: BrokerRequest): Promise<Response>;

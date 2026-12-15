@@ -219,12 +219,14 @@ impl From<PolicyRelease> for PolicyReleaseView {
 
 #[derive(Debug, Serialize)]
 pub struct PolicyReleaseListView {
+    total: usize,
     items: Vec<PolicyReleaseView>,
 }
 
 impl PolicyReleaseListView {
-    pub fn new(items: impl IntoIterator<Item = PolicyRelease>) -> Self {
+    pub fn new(total: usize, items: impl IntoIterator<Item = PolicyRelease>) -> Self {
         Self {
+            total,
             items: items.into_iter().map(Into::into).collect(),
         }
     }
@@ -284,12 +286,14 @@ impl From<DetectorRelease> for DetectorReleaseView {
 
 #[derive(Debug, Serialize)]
 pub struct DetectorReleaseListView {
+    total: usize,
     items: Vec<DetectorReleaseView>,
 }
 
 impl DetectorReleaseListView {
-    pub fn new(items: impl IntoIterator<Item = DetectorRelease>) -> Self {
+    pub fn new(total: usize, items: impl IntoIterator<Item = DetectorRelease>) -> Self {
         Self {
+            total,
             items: items.into_iter().map(Into::into).collect(),
         }
     }

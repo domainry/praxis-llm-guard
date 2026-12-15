@@ -1,5 +1,5 @@
 use super::{
-    AuthorizationError, HumanPrincipal, MAX_IDENTITY_RESPONSE_BYTES, Permission, SERVICE_AUDIENCE,
+    AuthorizationError, HumanPrincipal, MAX_IDENTITY_RESPONSE_BYTES, Permission,
     deserialize_null_default, valid_capability_segment, valid_identifier, validate_bearer_value,
     validate_identity_endpoint,
 };
@@ -37,14 +37,15 @@ impl IdentityClient {
         &self,
         bearer_token: &str,
         permission: Permission,
+        allowed_audiences: &[&str],
     ) -> std::result::Result<HumanPrincipal, AuthorizationError> {
         validate_bearer_value(bearer_token)?;
-        validate_human_token_audience(bearer_token)?;
+        validate_human_token_audience(bearer_token, allowed_audiences)?;
         let session: SessionResponse = self
             .request_json(reqwest::Method::GET, "auth/session", bearer_token, None)
             .await?;
         if session.must_change_password
-            || !valid_identifier(&session.session_id, 128)
+            || !valid_session_id(&session.session_id)
             || !valid_identifier(&session.tenant_id, 128)
             || !valid_identifier(&session.subject_id, 128)
             || !valid_identifier(&session.authorization_revision, 256)
@@ -188,8 +189,19 @@ impl IdentityClient {
     }
 }
 
+// Identity issues opaque unpadded base64url values. The leading byte has the
+// same alphabet as the rest, unlike a tenant or role identifier.
+pub(super) fn valid_session_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}
+
 pub(super) fn validate_human_token_audience(
     bearer_token: &str,
+    allowed_audiences: &[&str],
 ) -> std::result::Result<(), AuthorizationError> {
     let mut segments = bearer_token.split('.');
     let Some(header) = segments.next() else {
@@ -215,9 +227,11 @@ pub(super) fn validate_human_token_audience(
     let claims: HumanTokenAudienceClaims =
         serde_json::from_slice(&decoded).map_err(|_| AuthorizationError::Invalid)?;
     match claims.audience {
-        HumanTokenAudience::Single(audience) if audience == SERVICE_AUDIENCE => Ok(()),
+        HumanTokenAudience::Single(audience) if allowed_audiences.contains(&audience.as_str()) => {
+            Ok(())
+        }
         HumanTokenAudience::Multiple(audiences)
-            if audiences.len() == 1 && audiences[0] == SERVICE_AUDIENCE =>
+            if audiences.len() == 1 && allowed_audiences.contains(&audiences[0].as_str()) =>
         {
             Ok(())
         }

@@ -81,6 +81,7 @@ pub trait GuardRepository: Send + Sync {
         tenant_id: &'a str,
         status: FindingStatus,
         limit: usize,
+        offset: usize,
     ) -> BoxFuture<'a, Result<FindingList>>;
 
     fn review_by_finding<'a>(
@@ -132,11 +133,18 @@ pub trait GuardRepository: Send + Sync {
         release_id: &'a str,
     ) -> BoxFuture<'a, Result<Option<StoredRelease<PolicyRelease>>>>;
 
+    fn count_policy_releases<'a>(
+        &'a self,
+        tenant_id: &'a str,
+        active_only: bool,
+    ) -> BoxFuture<'a, Result<usize>>;
+
     fn list_policy_releases<'a>(
         &'a self,
         tenant_id: &'a str,
         active_only: bool,
         limit: Option<usize>,
+        offset: usize,
     ) -> BoxFuture<'a, Result<Vec<StoredRelease<PolicyRelease>>>>;
 
     fn set_policy_release_active_idempotent<'a>(
@@ -161,11 +169,18 @@ pub trait GuardRepository: Send + Sync {
         release_id: &'a str,
     ) -> BoxFuture<'a, Result<Option<StoredRelease<DetectorRelease>>>>;
 
+    fn count_detector_releases<'a>(
+        &'a self,
+        tenant_id: &'a str,
+        active_only: bool,
+    ) -> BoxFuture<'a, Result<usize>>;
+
     fn list_detector_releases<'a>(
         &'a self,
         tenant_id: &'a str,
         active_only: bool,
         limit: Option<usize>,
+        offset: usize,
     ) -> BoxFuture<'a, Result<Vec<StoredRelease<DetectorRelease>>>>;
 
     fn set_detector_release_active_idempotent<'a>(

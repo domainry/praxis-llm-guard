@@ -75,12 +75,35 @@ impl Service {
     }
 
     pub async fn list_policy_releases(&self, tenant_id: &str) -> AppResult<PolicyReleaseList> {
-        if !valid_identifier(tenant_id.trim(), 200) {
-            return Err(AppError::bad_request("tenant_id is invalid"));
+        self.list_policy_releases_page(tenant_id, MANAGEMENT_RELEASE_LIST_LIMIT, 1)
+            .await
+    }
+
+    pub async fn list_policy_releases_page(
+        &self,
+        tenant_id: &str,
+        limit: usize,
+        page: usize,
+    ) -> AppResult<PolicyReleaseList> {
+        let tenant_id = tenant_id.trim();
+        if !valid_identifier(tenant_id, 200)
+            || !(1..=MANAGEMENT_RELEASE_LIST_LIMIT).contains(&limit)
+            || page == 0
+        {
+            return Err(AppError::bad_request("policy release query is invalid"));
         }
+        let offset = page
+            .checked_sub(1)
+            .and_then(|value| value.checked_mul(limit))
+            .ok_or_else(|| AppError::bad_request("policy release query is invalid"))?;
+        let total = self
+            .store
+            .count_policy_releases(tenant_id, false)
+            .await
+            .map_err(AppError::internal)?;
         let items = self
             .store
-            .list_policy_releases(tenant_id.trim(), false, Some(MANAGEMENT_RELEASE_LIST_LIMIT))
+            .list_policy_releases(tenant_id, false, Some(limit), offset)
             .await
             .map_err(AppError::internal)?
             .into_iter()
@@ -89,7 +112,7 @@ impl Service {
         for release in &items {
             self.verify_policy_release(release)?;
         }
-        Ok(PolicyReleaseList { items })
+        Ok(PolicyReleaseList { total, items })
     }
 
     pub async fn set_policy_release_active(
@@ -211,12 +234,35 @@ impl Service {
     }
 
     pub async fn list_detector_releases(&self, tenant_id: &str) -> AppResult<DetectorReleaseList> {
-        if !valid_identifier(tenant_id.trim(), 200) {
-            return Err(AppError::bad_request("tenant_id is invalid"));
+        self.list_detector_releases_page(tenant_id, MANAGEMENT_RELEASE_LIST_LIMIT, 1)
+            .await
+    }
+
+    pub async fn list_detector_releases_page(
+        &self,
+        tenant_id: &str,
+        limit: usize,
+        page: usize,
+    ) -> AppResult<DetectorReleaseList> {
+        let tenant_id = tenant_id.trim();
+        if !valid_identifier(tenant_id, 200)
+            || !(1..=MANAGEMENT_RELEASE_LIST_LIMIT).contains(&limit)
+            || page == 0
+        {
+            return Err(AppError::bad_request("detector release query is invalid"));
         }
+        let offset = page
+            .checked_sub(1)
+            .and_then(|value| value.checked_mul(limit))
+            .ok_or_else(|| AppError::bad_request("detector release query is invalid"))?;
+        let total = self
+            .store
+            .count_detector_releases(tenant_id, false)
+            .await
+            .map_err(AppError::internal)?;
         let items = self
             .store
-            .list_detector_releases(tenant_id.trim(), false, Some(MANAGEMENT_RELEASE_LIST_LIMIT))
+            .list_detector_releases(tenant_id, false, Some(limit), offset)
             .await
             .map_err(AppError::internal)?
             .into_iter()
@@ -225,7 +271,7 @@ impl Service {
         for release in &items {
             self.verify_detector_release(release)?;
         }
-        Ok(DetectorReleaseList { items })
+        Ok(DetectorReleaseList { total, items })
     }
 
     pub async fn set_detector_release_active(
@@ -298,7 +344,7 @@ impl Service {
     ) -> AppResult<EffectivePolicy> {
         let mut candidates = self
             .store
-            .list_policy_releases(&input.tenant_id, true, None)
+            .list_policy_releases(&input.tenant_id, true, None, 0)
             .await
             .map_err(AppError::internal)?
             .into_iter()
@@ -347,7 +393,7 @@ impl Service {
     ) -> AppResult<DetectorReleaseDefinition> {
         let mut candidates = self
             .store
-            .list_detector_releases(&input.tenant_id, true, None)
+            .list_detector_releases(&input.tenant_id, true, None, 0)
             .await
             .map_err(AppError::internal)?
             .into_iter()

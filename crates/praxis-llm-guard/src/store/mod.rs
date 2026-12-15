@@ -145,8 +145,9 @@ impl GuardRepository for Store {
         tenant_id: &'a str,
         status: FindingStatus,
         limit: usize,
+        offset: usize,
     ) -> BoxFuture<'a, Result<FindingList>> {
-        Box::pin(self.list_findings(tenant_id, status, limit))
+        Box::pin(self.list_findings(tenant_id, status, limit, offset))
     }
 
     fn review_by_finding<'a>(
@@ -219,13 +220,22 @@ impl GuardRepository for Store {
         Box::pin(self.release("policy_release", tenant_id, release_id))
     }
 
+    fn count_policy_releases<'a>(
+        &'a self,
+        tenant_id: &'a str,
+        active_only: bool,
+    ) -> BoxFuture<'a, Result<usize>> {
+        Box::pin(self.count_releases("policy_release", tenant_id, active_only))
+    }
+
     fn list_policy_releases<'a>(
         &'a self,
         tenant_id: &'a str,
         active_only: bool,
         limit: Option<usize>,
+        offset: usize,
     ) -> BoxFuture<'a, Result<Vec<StoredRelease<PolicyRelease>>>> {
-        Box::pin(self.list_releases("policy_release", tenant_id, active_only, limit))
+        Box::pin(self.list_releases("policy_release", tenant_id, active_only, limit, offset))
     }
 
     fn set_policy_release_active_idempotent<'a>(
@@ -268,13 +278,22 @@ impl GuardRepository for Store {
         Box::pin(self.release("detector_release", tenant_id, release_id))
     }
 
+    fn count_detector_releases<'a>(
+        &'a self,
+        tenant_id: &'a str,
+        active_only: bool,
+    ) -> BoxFuture<'a, Result<usize>> {
+        Box::pin(self.count_releases("detector_release", tenant_id, active_only))
+    }
+
     fn list_detector_releases<'a>(
         &'a self,
         tenant_id: &'a str,
         active_only: bool,
         limit: Option<usize>,
+        offset: usize,
     ) -> BoxFuture<'a, Result<Vec<StoredRelease<DetectorRelease>>>> {
-        Box::pin(self.list_releases("detector_release", tenant_id, active_only, limit))
+        Box::pin(self.list_releases("detector_release", tenant_id, active_only, limit, offset))
     }
 
     fn set_detector_release_active_idempotent<'a>(

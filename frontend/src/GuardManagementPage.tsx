@@ -1,9 +1,9 @@
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
 import { AlertTriangle, CheckCircle2, Plus, RefreshCw, Search, ShieldCheck } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 
-import { Button, Code, ConfirmDialog, Dialog, DialogContent, Field, Input, Select, Textarea } from "./components/ui";
+import { Button, Code, ConfirmDialog, Dialog, DialogContent, Field, Input, InspectorPane, RowActions, Select, Textarea, type RowActionItem } from "./components/ui";
 import { guardCapabilities, type GuardWorkArea, type PraxisGuardHost } from "./contracts";
 import { translator, type MessageKey, type Translator } from "./i18n";
 import {
@@ -39,6 +39,8 @@ export function GuardManagementPage({ area, host }: { area: GuardWorkArea; host:
   const allowed = host.hasCapability(guardCapabilities[area]);
   const [status, setStatus] = useState<FindingStatus>("pending");
   const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [state, setState] = useState<{ loading: boolean; error?: ApiFailure; items: DisplayItem[]; total: number }>({ loading: allowed, items: [], total: 0 });
   const [selected, setSelected] = useState<DisplayItem>();
   const [createOpen, setCreateOpen] = useState(false);
@@ -46,32 +48,61 @@ export function GuardManagementPage({ area, host }: { area: GuardWorkArea; host:
   const [releaseAction, setReleaseAction] = useState<ReleaseItem>();
   const [notice, setNotice] = useState("");
 
-  const load = useCallback(async (signal?: AbortSignal) => {
+  const request = useRef<AbortController | undefined>(undefined);
+  const [activity, setActivity] = useState("all");
+  const load = useCallback(async () => {
     if (!allowed) return;
+    request.current?.abort();
+    request.current = new AbortController();
+    const { signal } = request.current;
     setState((current) => ({ ...current, loading: true, error: undefined }));
     try {
       if (area === "reviews") {
-        const result = await listFindings(host, status, signal);
+        const result = await listFindings(host, status, page, pageSize, signal);
+        if (signal.aborted) return;
         setState({ loading: false, items: result.items.map((value) => ({ kind: "reviews" as const, value })), total: result.total });
       } else if (area === "policies") {
-        const result = await listPolicies(host, signal);
-        setState({ loading: false, items: result.map((value) => ({ kind: "policies" as const, value })), total: result.length });
+        const result = await listPolicies(host, page, pageSize, signal);
+        if (signal.aborted) return;
+        setState({ loading: false, items: result.items.map((value) => ({ kind: "policies" as const, value })), total: result.total });
       } else {
-        const result = await listDetectors(host, signal);
-        setState({ loading: false, items: result.map((value) => ({ kind: "detectors" as const, value })), total: result.length });
+        const result = await listDetectors(host, page, pageSize, signal);
+        if (signal.aborted) return;
+        setState({ loading: false, items: result.items.map((value) => ({ kind: "detectors" as const, value })), total: result.total });
       }
     } catch (error) {
-      if (!(error instanceof DOMException && error.name === "AbortError")) setState((current) => ({ ...current, loading: false, error: asFailure(error) }));
+      if (!signal.aborted) setState((current) => ({ ...current, loading: false, error: asFailure(error) }));
     }
-  }, [allowed, area, host, status]);
+  }, [allowed, area, host, page, pageSize, status]);
 
-  useEffect(() => { const controller = new AbortController(); void load(controller.signal); return () => controller.abort(); }, [load]);
-  useEffect(() => { setQuery(""); setSelected(undefined); setCreateOpen(false); }, [area]);
+  useEffect(() => {
+    void load();
+    return () => request.current?.abort();
+  }, [load]);
+  useEffect(() => {
+    setQuery("");
+    setActivity("all");
+    setPage(1);
+    setSelected(undefined);
+    setCreateOpen(false);
+    setNotice("");
+  }, [area]);
 
   const visible = useMemo(() => {
     const term = query.trim().toLowerCase();
-    return term ? state.items.filter((item) => searchText(item).includes(term)) : state.items;
-  }, [query, state.items]);
+    return state.items.filter(item => {
+      if (item.kind !== "reviews" && activity !== "all" && item.value.active !== (activity === "active")) return false;
+      return !term || searchText(item, t).includes(term);
+    });
+  }, [query, activity, state.items, t]);
+  const totalPages = Math.max(1, Math.ceil(state.total / pageSize));
+  const currentPage = Math.min(page, totalPages);
+  useEffect(() => {
+    if (!state.loading && page > totalPages) setPage(totalPages);
+  }, [page, state.loading, totalPages]);
+  const searchLabel = t.text(area === "reviews" ? "reviewSearch" : "versionSearch");
+  const filtering = query.trim() !== "" || activity !== "all";
+  function resetFilters() { setQuery(""); setActivity("all"); }
   const table = useReactTable({ data: visible, columns: columns(area, t), getCoreRowModel: getCoreRowModel() });
   const title = area === "reviews" ? t.text("reviewsTitle") : area === "policies" ? t.text("policiesTitle") : t.text("detectorsTitle");
   const description = area === "reviews" ? t.text("reviewsDescription") : area === "policies" ? t.text("policiesDescription") : t.text("detectorsDescription");
@@ -81,19 +112,101 @@ export function GuardManagementPage({ area, host }: { area: GuardWorkArea; host:
 
   if (!allowed) return <section className="pg-root"><EmptyState icon={<ShieldCheck />} title={title} message={t.text("noPermission")} /></section>;
   return <section className="pg-root">
-    <header className="pg-page-header"><div><p className="pg-eyebrow">Guard / {title}</p><h1>{title}</h1><p>{description}</p></div><Button onClick={() => void load()} disabled={state.loading}><RefreshCw size={16} aria-hidden="true" />{t.text("refresh")}</Button></header>
-    <div className="pg-boundary"><ShieldCheck size={18} aria-hidden="true" /><div><strong>{t.text("securityBoundary")}</strong><span>{t.text("contentBoundary")}</span></div></div>
+    <header className="pg-page-header">
+      <div><h1>{title}</h1><p>{description}</p></div>
+      <div className="pg-actions">
+        <Button onClick={() => void load()} disabled={state.loading}><RefreshCw size={16} aria-hidden="true" />{t.text("refresh")}</Button>
+        {canCreate && <Button variant="primary" onClick={() => setCreateOpen(true)}><Plus size={16} aria-hidden="true" />{area === "policies" ? t.text("createPolicy") : t.text("createDetector")}</Button>}
+      </div>
+    </header>
     {notice ? <div className="pg-notice" role="status"><CheckCircle2 size={16} aria-hidden="true" />{notice}</div> : null}
     <div className="pg-workspace">
       <div className="pg-toolbar">
-        <label className="pg-search"><Search size={16} aria-hidden="true" /><Input aria-label={t.text("search")} value={query} onChange={(event) => setQuery(event.target.value)} placeholder={t.text("search")} /></label>
-        {area === "reviews" ? <Select aria-label={t.text("status")} value={status} onChange={(event) => setStatus(event.target.value as FindingStatus)}><option value="pending">{t.text("pending")}</option><option value="reviewed">{t.text("reviewed")}</option><option value="all">{t.text("all")}</option></Select> : null}
-        <span className="pg-result-count">{t.text("currentResult")}: {t.number(state.total)} {area === "reviews" ? t.text("findings") : t.text("releases")}</span>
-        {canCreate ? <Button variant="primary" onClick={() => setCreateOpen(true)}><Plus size={16} aria-hidden="true" />{area === "policies" ? t.text("createPolicy") : t.text("createDetector")}</Button> : null}
+        <label className="pg-search"><Search size={16} aria-hidden="true" /><Input aria-label={searchLabel} value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder={searchLabel} /></label>
+        {area === "reviews" ? (
+          <Select aria-label={t.text("status")} value={status} onChange={(event) => { setStatus(event.target.value as FindingStatus); setPage(1); }}>
+            <option value="pending">{t.text("pending")}</option>
+            <option value="reviewed">{t.text("reviewed")}</option>
+            <option value="all">{t.text("all")}</option>
+          </Select>
+        ) : (
+          <Select aria-label={t.text("status")} value={activity} onChange={(event) => { setActivity(event.target.value); setPage(1); }}>
+            <option value="all">{t.text("all")}</option>
+            <option value="active">{t.text("active")}</option>
+            <option value="inactive">{t.text("inactive")}</option>
+          </Select>
+        )}
+        {filtering && <Button onClick={resetFilters}>{t.text("clearFilters")}</Button>}
+        {!state.loading && !state.error && <span className="pg-result-count" role="status">
+          {t.text("currentResult")} {t.number(visible.length)}{visible.length !== state.total && ` / ${t.number(state.total)}`} {area === "reviews" ? t.text("findings") : t.text("releases")}
+        </span>}
       </div>
-      {state.loading ? <div className="pg-state">{t.text("loading")}</div> : state.error ? <ErrorState error={state.error} t={t} retry={() => void load()} /> : visible.length === 0 ? <div className="pg-state">{area === "reviews" ? t.text("emptyReviews") : area === "policies" ? t.text("emptyPolicies") : t.text("emptyDetectors")}</div> : <div className="pg-table-wrap"><table className="pg-table"><thead>{table.getHeaderGroups().map((group) => <tr key={group.id}>{group.headers.map((header) => <th key={header.id}>{flexRender(header.column.columnDef.header, header.getContext())}</th>)}</tr>)}</thead><tbody>{table.getRowModel().rows.map((row) => <tr key={row.id} tabIndex={0} onClick={() => setSelected(row.original)} onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelected(row.original); } }}>{row.getVisibleCells().map((cell) => <td key={cell.id}>{flexRender(cell.column.columnDef.cell, cell.getContext())}</td>)}</tr>)}</tbody></table></div>}
+      {state.loading ? <div className="pg-state">{t.text("loading")}</div> : state.error ? <ErrorState error={state.error} t={t} retry={() => void load()} /> : visible.length === 0 ? <div className="pg-state">{filtering ? t.text("noMatch") : area === "reviews" ? t.text("emptyReviews") : area === "policies" ? t.text("emptyPolicies") : t.text("emptyDetectors")}</div> : (
+        <div className="pg-table-wrap" data-praxis-records>
+          <table className="pg-table">
+            <thead>{table.getHeaderGroups().map((group) => (
+              <tr key={group.id}>
+                {group.headers.map((header) => <th key={header.id}>{flexRender(header.column.columnDef.header, header.getContext())}</th>)}
+                <th className="pg-actions-col">{t.text("tableActions")}</th>
+              </tr>
+            ))}</thead>
+            <tbody>{table.getRowModel().rows.map((row) => {
+              const item = row.original;
+              const rowActions: RowActionItem[] = [];
+              if (item.kind === "reviews") {
+                if (item.value.reviewStatus === "pending" && host.hasCapability("guard_security_finding.review")) {
+                  rowActions.push({ key: "review", label: t.text("review"), variant: "primary", onClick: () => setReviewItem(item.value) });
+                }
+              } else {
+                const canToggle = item.kind === "policies"
+                  ? host.hasCapability(item.value.active ? "guard_policy_release.deactivate" : "guard_policy_release.activate")
+                  : host.hasCapability(item.value.active ? "guard_detector_release.deactivate" : "guard_detector_release.activate");
+                if (canToggle) {
+                  rowActions.push({
+                    key: item.value.active ? "deactivate" : "activate",
+                    label: item.value.active ? t.text("deactivate") : t.text("activate"),
+                    variant: item.value.active ? "danger" : "primary",
+                    onClick: () => setReleaseAction(item),
+                  });
+                }
+              }
+              return (
+                <tr key={row.id} onClick={() => setSelected((current) => (current === item ? undefined : item))}>
+                  {row.getVisibleCells().map((cell) => (
+                    <td key={cell.id} data-label={typeof cell.column.columnDef.header === "string" ? cell.column.columnDef.header : undefined}>
+                      {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                    </td>
+                  ))}
+                  <td className="pg-actions-col" data-label={t.text("tableActions")}>
+                    <RowActions moreLabel={t.text("moreActions")} actions={rowActions} />
+                  </td>
+                </tr>
+              );
+            })}</tbody>
+          </table>
+        </div>
+      )}
+      {!state.loading && !state.error && (state.total > 0 || page > 1) ? (
+        <footer className="pg-pagination">
+          <span>{t.text("pageSummary", { start: t.number(state.total === 0 ? 0 : (currentPage - 1) * pageSize + 1), end: t.number(Math.min(currentPage * pageSize, state.total)), total: t.number(state.total) })}</span>
+          <div className="pg-pagination__controls">
+            <label>
+              <span>{t.text("rowsPerPage")}</span>
+              <Select aria-label={t.text("rowsPerPage")} value={String(pageSize)} onChange={(event) => { setPageSize(Number(event.target.value)); setPage(1); }}>
+                <option value="10">10</option>
+                <option value="20">20</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+              </Select>
+            </label>
+            <Button disabled={currentPage <= 1 || state.loading} onClick={() => setPage((value) => Math.max(1, value - 1))}>{t.text("previous")}</Button>
+            <span>{t.text("pageNumber", { page: currentPage, pages: totalPages })}</span>
+            <Button disabled={currentPage >= totalPages || state.loading} onClick={() => setPage((value) => Math.min(totalPages, value + 1))}>{t.text("next")}</Button>
+          </div>
+        </footer>
+      ) : null}
     </div>
-    {selected ? <DetailDrawer item={selected} host={host} t={t} onOpenChange={(open) => { if (!open) setSelected(undefined); }} onReview={(finding) => { setSelected(undefined); setReviewItem(finding); }} onRelease={(item) => { setSelected(undefined); setReleaseAction(item); }} /> : null}
+    {selected ? <DetailDrawer item={selected} host={host} t={t} onOpenChange={(open) => { if (!open) setSelected(undefined); }} onReview={(finding) => setReviewItem(finding)} onRelease={(item) => setReleaseAction(item)} /> : null}
     {area === "policies" ? <PolicyDialog open={createOpen} host={host} t={t} onOpenChange={setCreateOpen} onComplete={complete} /> : null}
     {area === "detectors" ? <DetectorDialog open={createOpen} host={host} t={t} onOpenChange={setCreateOpen} onComplete={complete} /> : null}
     {reviewItem ? <ReviewDialog finding={reviewItem} host={host} t={t} onOpenChange={(open) => { if (!open) setReviewItem(undefined); }} onComplete={complete} /> : null}
@@ -111,7 +224,7 @@ function columns(area: GuardWorkArea, t: Translator): ColumnDef<DisplayItem>[] {
     { header: t.text("createdAt"), cell: ({ row }) => t.date((row.original as Extract<DisplayItem, { kind: "reviews" }>).value.createdAt) },
   ];
   if (area === "policies") return [
-    { header: t.text("policyId"), cell: ({ row }) => <Code>{(row.original as Extract<DisplayItem, { kind: "policies" }>).value.definition.policyId}</Code> },
+    { header: t.text("policyId"), cell: ({ row }) => <ReleaseName item={row.original as ReleaseItem} /> },
     { header: t.text("scope"), cell: ({ row }) => scope((row.original as Extract<DisplayItem, { kind: "policies" }>).value.definition, t) },
     { header: t.text("status"), cell: ({ row }) => <StatusBadge active={(row.original as Extract<DisplayItem, { kind: "policies" }>).value.active} activeLabel={t.text("active")} inactiveLabel={t.text("inactive")} /> },
     { header: t.text("rollout"), cell: ({ row }) => `${(row.original as Extract<DisplayItem, { kind: "policies" }>).value.rolloutPercentage}%` },
@@ -119,7 +232,7 @@ function columns(area: GuardWorkArea, t: Translator): ColumnDef<DisplayItem>[] {
     { header: t.text("createdAt"), cell: ({ row }) => t.date((row.original as Extract<DisplayItem, { kind: "policies" }>).value.definition.createdAt) },
   ];
   return [
-    { header: t.text("detectorId"), cell: ({ row }) => <Code>{(row.original as Extract<DisplayItem, { kind: "detectors" }>).value.definition.detectorId}</Code> },
+    { header: t.text("detectorId"), cell: ({ row }) => <ReleaseName item={row.original as ReleaseItem} /> },
     { header: t.text("rules"), cell: ({ row }) => t.number((row.original as Extract<DisplayItem, { kind: "detectors" }>).value.definition.rules.length) },
     { header: t.text("status"), cell: ({ row }) => <StatusBadge active={(row.original as Extract<DisplayItem, { kind: "detectors" }>).value.active} activeLabel={t.text("active")} inactiveLabel={t.text("inactive")} /> },
     { header: t.text("rollout"), cell: ({ row }) => `${(row.original as Extract<DisplayItem, { kind: "detectors" }>).value.rolloutPercentage}%` },
@@ -128,15 +241,20 @@ function columns(area: GuardWorkArea, t: Translator): ColumnDef<DisplayItem>[] {
   ];
 }
 
+function ReleaseName({ item }: { item: ReleaseItem }) {
+  const id = item.kind === "policies" ? item.value.definition.policyId : item.value.definition.detectorId;
+  return <div className="pg-release"><strong>{id}</strong><Code>{item.value.definition.releaseId}</Code></div>;
+}
+
 function DetailDrawer({ item, host, t, onOpenChange, onReview, onRelease }: { item: DisplayItem; host: PraxisGuardHost; t: Translator; onOpenChange(open: boolean): void; onReview(value: Finding): void; onRelease(item: ReleaseItem): void }) {
   const facts = itemDetails(item, t);
   const canReview = item.kind === "reviews" && item.value.reviewStatus === "pending" && host.hasCapability("guard_security_finding.review");
   const canRelease = item.kind === "policies" ? host.hasCapability(item.value.active ? "guard_policy_release.deactivate" : "guard_policy_release.activate") : item.kind === "detectors" && host.hasCapability(item.value.active ? "guard_detector_release.deactivate" : "guard_detector_release.activate");
-  return <Dialog open onOpenChange={onOpenChange}><DialogContent kind="drawer" title={itemTitle(item)} description={t.text("noOriginalContent")} closeLabel={t.text("close")}>
+  return <InspectorPane open title={itemTitle(item)} description={item.kind === "reviews" ? t.text("noOriginalContent") : item.kind === "policies" ? t.text("policiesTitle") : t.text("detectorsTitle")} collapseLabel={t.text("collapse")} onClose={() => onOpenChange(false)}>
     <dl className="pg-detail-grid">{facts.map(([term, value]) => <div key={term}><dt>{term}</dt><dd>{value}</dd></div>)}</dl>
     {item.kind === "detectors" ? <div className="pg-rule-list">{item.value.definition.rules.map((rule) => <section key={rule.ruleId}><div><strong>{rule.name}</strong><StatusBadge active={rule.mode === "enforce"} activeLabel={translatedMode(rule.mode, t)} inactiveLabel={translatedMode(rule.mode, t)} /></div><Code>{rule.ruleId}</Code><pre>{JSON.stringify(rule.condition, null, 2)}</pre></section>)}</div> : null}
     <div className="pg-drawer-actions">{canReview && item.kind === "reviews" ? <Button variant="primary" onClick={() => onReview(item.value)}>{t.text("review")}</Button> : null}{canRelease && item.kind !== "reviews" ? <Button variant={item.value.active ? "danger" : "primary"} onClick={() => onRelease(item)}>{item.value.active ? t.text("deactivate") : t.text("activate")}</Button> : null}</div>
-  </DialogContent></Dialog>;
+  </InspectorPane>;
 }
 
 function ReviewDialog({ finding, host, t, onOpenChange, onComplete }: { finding: Finding; host: PraxisGuardHost; t: Translator; onOpenChange(open: boolean): void; onComplete(): void }) {
@@ -146,8 +264,12 @@ function ReviewDialog({ finding, host, t, onOpenChange, onComplete }: { finding:
   async function submit(event: React.FormEvent) { event.preventDefault(); await mutation.run(() => reviewFinding(host, finding, outcome, reason), onComplete); }
   return <Dialog open onOpenChange={(open) => { if (!mutation.loading) onOpenChange(open); }}><DialogContent title={t.text("reviewTitle")} description={t.text("reviewDescription")} closeLabel={t.text("close")}><form className="pg-form" onSubmit={submit}>
     <div className="pg-review-evidence"><RiskBadge value={finding.riskLevel} t={t} /><span>{translatedVerdict(finding.verdict, t)}</span><ReasonCodes values={finding.reasonCodes} t={t} /></div>
-    <div className="pg-form-grid"><Field label={t.text("reviewOutcome")}><Select value={outcome} onChange={(event) => setOutcome(event.target.value as ReviewOutcome)}><option value="reject">{t.text("reject")}</option><option value="approve">{t.text("approve")}</option></Select></Field><Field label={t.text("reviewReason")}><Select value={reason} onChange={(event) => setReason(event.target.value as ReviewReason)}><option value="confirmed_threat">{t.text("confirmedThreat")}</option><option value="false_positive">{t.text("falsePositive")}</option><option value="business_exception">{t.text("businessException")}</option><option value="insufficient_context">{t.text("insufficientContext")}</option></Select></Field></div>
-    <p className="pg-warning"><AlertTriangle size={16} aria-hidden="true" />{t.text("finalReviewHint")}</p><MutationMessage mutation={mutation} t={t} /><FormActions mutation={mutation} t={t} onCancel={() => onOpenChange(false)} submit={t.text("confirmReview")} />
+    <div className="pg-form-grid"><Field label={t.text("reviewOutcome")} hint={t.text("finalReviewHint")}><Select value={outcome} onChange={(event) => {
+      const next = event.target.value as ReviewOutcome;
+      setOutcome(next);
+      setReason(next === "approve" ? "false_positive" : "confirmed_threat");
+    }}><option value="reject">{t.text("reject")}</option><option value="approve">{t.text("approve")}</option></Select></Field><Field label={t.text("reviewReason")}><Select value={reason} onChange={(event) => setReason(event.target.value as ReviewReason)}>{outcome === "reject" ? <option value="confirmed_threat">{t.text("confirmedThreat")}</option> : <option value="false_positive">{t.text("falsePositive")}</option>}{outcome === "approve" ? <option value="business_exception">{t.text("businessException")}</option> : <option value="insufficient_context">{t.text("insufficientContext")}</option>}</Select></Field></div>
+    <MutationMessage mutation={mutation} t={t} /><FormActions mutation={mutation} t={t} onCancel={() => onOpenChange(false)} submit={t.text("confirmReview")} />
   </form></DialogContent></Dialog>;
 }
 
@@ -159,7 +281,7 @@ function PolicyDialog({ open, host, t, onOpenChange, onComplete }: DialogProps) 
   async function submit(event: React.FormEvent) { event.preventDefault(); if (!validIdentifier(fields.policyId) || fields.organizationId && !validIdentifier(fields.organizationId) || fields.roleKey && !validIdentifier(fields.roleKey)) return mutation.markInvalid(); await mutation.run(() => createPolicy(host, fields), onComplete); }
   const update = <K extends keyof CreatePolicyInput>(key: K, value: CreatePolicyInput[K]) => setFields((current) => ({ ...current, [key]: value }));
   return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={t.text("policyDialogTitle")} description={t.text("policyDialogDescription")} closeLabel={t.text("close")}><form className="pg-form" onSubmit={submit}><div className="pg-form-grid">
-    <Field label={t.text("policyId")}><Input value={fields.policyId} onChange={(event) => update("policyId", event.target.value)} required autoFocus /></Field><Field label={t.text("priority")}><Input type="number" value={fields.priority} onChange={(event) => update("priority", Number(event.target.value))} required /></Field><Field label={t.text("organizationId")}><Input value={fields.organizationId ?? ""} onChange={(event) => update("organizationId", event.target.value || undefined)} /></Field><Field label={t.text("roleKey")}><Input value={fields.roleKey ?? ""} onChange={(event) => update("roleKey", event.target.value || undefined)} /></Field><SourceField value={fields.source} t={t} onChange={(value) => update("source", value)} />
+    <Field label={t.text("policyId")}><Input value={fields.policyId} onChange={(event) => update("policyId", event.target.value)} required autoFocus /></Field><Field label={t.text("priority")}><Input type="number" value={fields.priority} onChange={(event) => update("priority", Number(event.target.value))} required /></Field><Field label={t.text("organizationId")}><praxis-choice config={{ label: t.text("organizationId"), value: fields.organizationId ?? "", load: host.choices?.organizations, custom: !host.choices?.organizations, onPick: value => update("organizationId", value || undefined) }} /></Field><Field label={t.text("roleKey")}><praxis-choice config={{ label: t.text("roleKey"), value: fields.roleKey ?? "", load: host.choices?.roles, custom: !host.choices?.roles, onPick: value => update("roleKey", value || undefined) }} /></Field><SourceField value={fields.source} t={t} onChange={(value) => update("source", value)} />
     {(["low", "medium", "high", "critical"] as const).map((risk) => <Field key={risk} label={t.text(dispositionLabelKeys[risk])}><VerdictSelect value={fields.dispositions[risk]} t={t} onChange={(value) => update("dispositions", { ...fields.dispositions, [risk]: value })} /></Field>)}
   </div><MutationMessage mutation={mutation} t={t} /><FormActions mutation={mutation} t={t} onCancel={() => onOpenChange(false)} submit={t.text("publish")} /></form></DialogContent></Dialog>;
 }
@@ -172,7 +294,7 @@ function DetectorDialog({ open, host, t, onOpenChange, onComplete }: DialogProps
   function updateRule(index: number, next: DetectorRule) { setFields((current) => ({ ...current, rules: current.rules.map((rule, ruleIndex) => ruleIndex === index ? next : rule) })); }
   async function submit(event: React.FormEvent) { event.preventDefault(); if (!validIdentifier(fields.detectorId) || fields.rules.some((rule) => !validIdentifier(rule.ruleId))) return mutation.markInvalid(); await mutation.run(() => createDetector(host, fields), onComplete); }
   return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={t.text("detectorDialogTitle")} description={t.text("detectorDialogDescription")} closeLabel={t.text("close")}><form className="pg-form" onSubmit={submit}><div className="pg-form-grid">
-    <Field label={t.text("detectorId")}><Input value={fields.detectorId} onChange={(event) => update("detectorId", event.target.value)} required autoFocus /></Field><Field label={t.text("priority")}><Input type="number" value={fields.priority} onChange={(event) => update("priority", Number(event.target.value))} required /></Field><Field label={t.text("organizationId")}><Input value={fields.organizationId ?? ""} onChange={(event) => update("organizationId", event.target.value || undefined)} /></Field><Field label={t.text("roleKey")}><Input value={fields.roleKey ?? ""} onChange={(event) => update("roleKey", event.target.value || undefined)} /></Field><SourceField value={fields.source} t={t} onChange={(value) => update("source", value)} /><Field label={t.text("aggregation")}><Select value={fields.aggregation} onChange={(event) => update("aggregation", event.target.value as "max" | "sum")}><option value="max">{t.text("maximum")}</option><option value="sum">{t.text("sum")}</option></Select></Field>
+    <Field label={t.text("detectorId")}><Input value={fields.detectorId} onChange={(event) => update("detectorId", event.target.value)} required autoFocus /></Field><Field label={t.text("priority")}><Input type="number" value={fields.priority} onChange={(event) => update("priority", Number(event.target.value))} required /></Field><Field label={t.text("organizationId")}><praxis-choice config={{ label: t.text("organizationId"), value: fields.organizationId ?? "", load: host.choices?.organizations, custom: !host.choices?.organizations, onPick: value => update("organizationId", value || undefined) }} /></Field><Field label={t.text("roleKey")}><praxis-choice config={{ label: t.text("roleKey"), value: fields.roleKey ?? "", load: host.choices?.roles, custom: !host.choices?.roles, onPick: value => update("roleKey", value || undefined) }} /></Field><SourceField value={fields.source} t={t} onChange={(value) => update("source", value)} /><Field label={t.text("aggregation")}><Select value={fields.aggregation} onChange={(event) => update("aggregation", event.target.value as "max" | "sum")}><option value="max">{t.text("maximum")}</option><option value="sum">{t.text("sum")}</option></Select></Field>
     {(["medium", "high", "critical"] as const).map((risk) => <Field key={risk} label={t.text(thresholdLabelKeys[risk])}><Input type="number" min={0} max={100} value={fields.thresholds[risk]} onChange={(event) => update("thresholds", { ...fields.thresholds, [risk]: Number(event.target.value) })} required /></Field>)}
   </div><div className="pg-rule-editor"><header><h3>{t.text("rules")}</h3><Button type="button" onClick={() => update("rules", [...fields.rules, emptyRule(fields.rules.length + 1)])}><Plus size={15} />{t.text("addRule")}</Button></header>{fields.rules.map((rule, index) => <RuleEditor key={index} rule={rule} t={t} canRemove={fields.rules.length > 1} onChange={(next) => updateRule(index, next)} onRemove={() => update("rules", fields.rules.filter((_, ruleIndex) => ruleIndex !== index))} />)}</div>
   <MutationMessage mutation={mutation} t={t} /><FormActions mutation={mutation} t={t} onCancel={() => onOpenChange(false)} submit={t.text("publish")} /></form></DialogContent></Dialog>;
@@ -215,7 +337,18 @@ function EmptyState({ icon, title, message }: { icon: React.ReactNode; title: st
 function ErrorState({ error, t, retry }: { error: ApiFailure; t: Translator; retry(): void }) { return <div className="pg-state pg-empty"><AlertTriangle /><h2>{failureText(error, t)}</h2><Button onClick={retry}>{t.text("retry")}</Button></div>; }
 function RiskBadge({ value, t }: { value: Finding["riskLevel"]; t: Translator }) { return <span className={`pg-risk pg-risk-${value}`}><span aria-hidden="true" />{t.text(riskLabelKeys[value])}</span>; }
 function StatusBadge({ active, activeLabel, inactiveLabel }: { active: boolean; activeLabel: string; inactiveLabel: string }) { return <span className={`pg-status ${active ? "pg-status-active" : ""}`}><span aria-hidden="true" />{active ? activeLabel : inactiveLabel}</span>; }
-function ReasonCodes({ values, t }: { values: string[]; t: Translator }) { return values.length ? <span className="pg-chips">{values.slice(0, 3).map((value) => <Code key={value}>{value}</Code>)}</span> : <span>{t.text("none")}</span>; }
+function reasonLabel(value: string, t: Translator) {
+  if (value === "prompt-inj-direct") return t.text("directPrompt");
+  if (value === "prompt-inj-indirect") return t.text("indirectPrompt");
+  return "";
+}
+
+function ReasonCodes({ values, t }: { values: string[]; t: Translator }) {
+  if (!values.length) return <span>{t.text("none")}</span>;
+  return <span className="pg-chips">{values.map((value) => (
+    <span key={value}>{reasonLabel(value, t)}<Code>{value}</Code></span>
+  ))}</span>;
+}
 
 function itemTitle(item: DisplayItem): string { return item.kind === "reviews" ? item.value.findingId : item.value.definition.releaseId; }
 function itemDetails(item: DisplayItem, t: Translator): Array<[string, React.ReactNode]> {
@@ -229,7 +362,18 @@ function itemDetails(item: DisplayItem, t: Translator): Array<[string, React.Rea
 }
 function releaseDetails(value: PolicyRelease | DetectorRelease, t: Translator): Array<[string, React.ReactNode]> { const definition = value.definition; return [[t.text("releaseId"), <Code>{definition.releaseId}</Code>], [t.text("revision"), t.number(value.revision)], [t.text("status"), value.active ? t.text("active") : t.text("inactive")], [t.text("rollout"), `${value.rolloutPercentage}%`], [t.text("scope"), scope(definition, t)], [t.text("priority"), t.number(definition.priority)], [t.text("createdAt"), t.date(definition.createdAt)]]; }
 function scope(value: { organizationId?: string; roleKey?: string; source?: MessageSource }, t: Translator): string { return [value.organizationId, value.roleKey, value.source ? translatedSource(value.source, t) : undefined].filter(Boolean).join(" · ") || t.text("all"); }
-function searchText(item: DisplayItem): string { if (item.kind === "reviews") return [item.value.findingId, item.value.decisionId, item.value.riskLevel, item.value.verdict, item.value.source, ...item.value.reasonCodes, item.value.policyRevision, item.value.detectorRelease].join(" ").toLowerCase(); if (item.kind === "policies") { const definition = item.value.definition; return [definition.releaseId, definition.policyId, definition.organizationId, definition.roleKey, definition.source].filter(Boolean).join(" ").toLowerCase(); } const definition = item.value.definition; return [definition.releaseId, definition.detectorId, definition.organizationId, definition.roleKey, definition.source].filter(Boolean).join(" ").toLowerCase(); }
+function searchText(item: DisplayItem, t: Translator): string {
+  if (item.kind === "reviews") {
+    const v = item.value;
+    return [v.findingId, v.decisionId, v.riskLevel, t.text(riskLabelKeys[v.riskLevel]),
+      v.verdict, translatedVerdict(v.verdict, t), v.source, translatedSource(v.source, t),
+      ...v.reasonCodes.flatMap(reason => [reason, reasonLabel(reason, t)]), v.policyRevision, v.detectorRelease].join(" ").toLowerCase();
+  }
+  const definition = item.value.definition;
+  const fields = item.kind === "policies" ? [item.value.definition.policyId] :
+    [item.value.definition.detectorId, ...item.value.definition.rules.flatMap(rule => [rule.name, rule.ruleId])];
+  return [...fields, definition.releaseId, scope(definition, t), definition.source].join(" ").toLowerCase();
+}
 function translatedVerdict(value: Verdict, t: Translator): string { return t.text(verdictLabelKeys[value]); }
 function translatedSource(value: MessageSource, t: Translator): string { return t.text(sourceLabelKeys[value]); }
 function translatedMode(value: DetectorRule["mode"], t: Translator): string { return t.text(modeLabelKeys[value]); }

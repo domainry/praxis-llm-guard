@@ -125,16 +125,37 @@ impl Store {
         row.map(decode_release).transpose()
     }
 
+    pub async fn count_releases(
+        &self,
+        kind: &str,
+        tenant_id: &str,
+        active_only: bool,
+    ) -> Result<usize> {
+        let table = release_table(kind)?;
+        let sql = self.sql(&format!(
+            "SELECT COUNT(*) FROM {table} WHERE tenant_id = ? AND (? = 0 OR active = 1)"
+        ));
+        let total: i64 = database(
+            sqlx::query_scalar(AssertSqlSafe(sql))
+                .bind(tenant_id)
+                .bind(if active_only { 1_i64 } else { 0_i64 })
+                .fetch_one(self.database.pool())
+                .await,
+        )?;
+        Ok(usize::try_from(total)?)
+    }
+
     pub async fn list_releases<T: DeserializeOwned>(
         &self,
         kind: &str,
         tenant_id: &str,
         active_only: bool,
         limit: Option<usize>,
+        offset: usize,
     ) -> Result<Vec<StoredRelease<T>>> {
         let table = release_table(kind)?;
         let sql = self.sql(&format!(
-            "SELECT payload_json, revision, active, rollout_percentage, COALESCE(activated_at, 0) FROM {table} WHERE tenant_id = ? AND (? = 0 OR active = 1) ORDER BY created_at DESC LIMIT ?"
+            "SELECT payload_json, revision, active, rollout_percentage, COALESCE(activated_at, 0) FROM {table} WHERE tenant_id = ? AND (? = 0 OR active = 1) ORDER BY created_at DESC LIMIT ? OFFSET ?"
         ));
         let limit = limit.map(i64::try_from).transpose()?.unwrap_or(i64::MAX);
         let rows = database(
@@ -142,6 +163,7 @@ impl Store {
                 .bind(tenant_id)
                 .bind(if active_only { 1_i64 } else { 0_i64 })
                 .bind(limit)
+                .bind(i64::try_from(offset)?)
                 .fetch_all(self.database.pool())
                 .await,
         )?;

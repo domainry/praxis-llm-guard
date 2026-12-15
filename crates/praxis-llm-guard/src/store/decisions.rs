@@ -445,6 +445,7 @@ impl Store {
         tenant_id: &str,
         status: FindingStatus,
         limit: usize,
+        offset: usize,
     ) -> Result<FindingList> {
         let status_sql = match status {
             FindingStatus::All => "1 = 1",
@@ -461,12 +462,13 @@ impl Store {
                 .await,
         )?;
         let items_sql = self.sql(&format!(
-            "SELECT decision.evidence_json, COALESCE(review.review_id, ''), COALESCE(review.outcome, ''), COALESCE(review.reason, ''), COALESCE(review.reviewed_at, 0) FROM guard_decisions AS decision LEFT JOIN guard_reviews AS review ON review.tenant_id = decision.tenant_id AND review.finding_id = decision.finding_id WHERE decision.tenant_id = ? AND decision.finding_id IS NOT NULL AND {status_sql} ORDER BY decision.decided_at DESC LIMIT ?"
+            "SELECT decision.evidence_json, COALESCE(review.review_id, ''), COALESCE(review.outcome, ''), COALESCE(review.reason, ''), COALESCE(review.reviewed_at, 0) FROM guard_decisions AS decision LEFT JOIN guard_reviews AS review ON review.tenant_id = decision.tenant_id AND review.finding_id = decision.finding_id WHERE decision.tenant_id = ? AND decision.finding_id IS NOT NULL AND {status_sql} ORDER BY decision.decided_at DESC LIMIT ? OFFSET ?"
         ));
         let rows = database(
             sqlx::query(AssertSqlSafe(items_sql))
                 .bind(tenant_id)
                 .bind(i64::try_from(limit)?)
+                .bind(i64::try_from(offset)?)
                 .fetch_all(self.database.pool())
                 .await,
         )?;

@@ -63,7 +63,7 @@ for required_file in \
   "$frontend_source/locales/zh-CN.ts" \
   "$frontend_source/locales/ja-JP.ts" \
   "$frontend_assets/module.json" \
-  "$frontend_assets/praxis-llm-guard-module.v0.4.0.js" \
+  "$frontend_assets/praxis-llm-guard-module.v0.4.3.js" \
   "$source_dir/browser_identity.rs" \
   "$source_dir/management_projection.rs" \
   "$frontend_module"

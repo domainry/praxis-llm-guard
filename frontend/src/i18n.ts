@@ -7,7 +7,7 @@ export type MessageKey = keyof LocaleMessages;
 
 export interface Translator {
   locale: SupportedLocale;
-  text(key: MessageKey): string;
+  text(key: MessageKey, params?: Record<string, string | number>): string;
   number(value: number): string;
   date(value: number): string;
 }
@@ -17,7 +17,15 @@ export function translator(locale: string): Translator {
   const messages: LocaleMessages = normalized === "zh-CN" ? zhCN : normalized === "ja-JP" ? jaJP : enUS;
   return {
     locale: normalized,
-    text: (key) => messages[key],
+    text: (key, params) => {
+      let result = messages[key];
+      if (params) {
+        for (const [name, value] of Object.entries(params)) {
+          result = result.replaceAll(`{${name}}`, String(value));
+        }
+      }
+      return result;
+    },
     number: (value) => new Intl.NumberFormat(normalized).format(value),
     date: (value) => new Intl.DateTimeFormat(normalized, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)),
   };

@@ -44,10 +44,24 @@ impl Service {
         status: &str,
         limit: usize,
     ) -> AppResult<FindingList> {
+        self.list_findings_page(tenant_id, status, limit, 1).await
+    }
+
+    pub async fn list_findings_page(
+        &self,
+        tenant_id: &str,
+        status: &str,
+        limit: usize,
+        page: usize,
+    ) -> AppResult<FindingList> {
         let tenant_id = tenant_id.trim();
-        if !valid_identifier(tenant_id, 200) || !(1..=100).contains(&limit) {
+        if !valid_identifier(tenant_id, 200) || !(1..=100).contains(&limit) || page == 0 {
             return Err(AppError::bad_request("finding query is invalid"));
         }
+        let offset = page
+            .checked_sub(1)
+            .and_then(|value| value.checked_mul(limit))
+            .ok_or_else(|| AppError::bad_request("finding query is invalid"))?;
         let status = match status.trim() {
             "" | "pending" => FindingStatus::Pending,
             "reviewed" => FindingStatus::Reviewed,
@@ -55,7 +69,7 @@ impl Service {
             _ => return Err(AppError::bad_request("finding status is invalid")),
         };
         self.store
-            .list_findings(tenant_id, status, limit)
+            .list_findings(tenant_id, status, limit, offset)
             .await
             .map_err(AppError::internal)
     }
