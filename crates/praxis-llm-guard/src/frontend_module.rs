@@ -97,7 +97,7 @@ const ROUTES: [RouteDefinition; 3] = [
         key: "guard-reviews",
         labels: [
             ("en-US", "Reviews"),
-            ("zh-CN", "复核"),
+            ("zh-CN", "安全复核"),
             ("ja-JP", "レビュー"),
         ],
     },
@@ -108,7 +108,7 @@ const ROUTES: [RouteDefinition; 3] = [
         key: "guard-policies",
         labels: [
             ("en-US", "Policies"),
-            ("zh-CN", "策略"),
+            ("zh-CN", "风险处置策略"),
             ("ja-JP", "ポリシー"),
         ],
     },
@@ -119,7 +119,7 @@ const ROUTES: [RouteDefinition; 3] = [
         key: "guard-detectors",
         labels: [
             ("en-US", "Detectors"),
-            ("zh-CN", "检测器"),
+            ("zh-CN", "风险检测规则"),
             ("ja-JP", "検出器"),
         ],
     },
