@@ -4,7 +4,7 @@ import { GuardManagementPage } from "./GuardManagementPage";
 import { assertHost, type GuardWorkArea, type MountedPraxisGuardModule, type PraxisGuardHost } from "./contracts";
 import styles from "./styles.css?inline";
 
-const styleMarker = "praxis-llm-guard-module-v0.4.7";
+const styleMarker = "praxis-llm-guard-module-v0.4.8";
 let mountCount = 0;
 
 function mount(area: GuardWorkArea, container: HTMLElement, host: PraxisGuardHost): MountedPraxisGuardModule {
@@ -49,6 +49,6 @@ declare global {
 window.__PRAXIS_CONSOLE_SOURCE_MODULE_REGISTRY_V1__?.register({
   moduleKey: "praxis-llm-guard",
   ownerService: "praxis-llm-guard",
-  version: "0.4.7",
+  version: "0.4.8",
   exports: { mountPraxisGuardReviewsModule, mountPraxisGuardPoliciesModule, mountPraxisGuardDetectorsModule },
 });

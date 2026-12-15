@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const output = resolve(root, "../crates/praxis-llm-guard/assets");
-const entry = "/praxis/modules/praxis-llm-guard/0.4.7/praxis-llm-guard-module.v0.4.7.js";
-const asset = await readFile(resolve(output, "praxis-llm-guard-module.v0.4.7.js"));
+const entry = "/praxis/modules/praxis-llm-guard/0.4.8/praxis-llm-guard-module.v0.4.8.js";
+const asset = await readFile(resolve(output, "praxis-llm-guard-module.v0.4.8.js"));
 const digest = createHash("sha256").update(asset).digest();
 const definitions = [
   ["reviews", "/guard/reviews", "mountPraxisGuardReviewsModule", "guard_security_finding.read", "Reviews", "安全复核", "レビュー"],
@@ -17,7 +17,7 @@ const manifest = {
   schema: "praxis-console-source-module-v1",
   module_key: "praxis-llm-guard",
   owner_service: "praxis-llm-guard",
-  version: "0.4.7",
+  version: "0.4.8",
   shell_contract_version: "praxis-console-shell-v1",
   frontend_entry: entry,
   content_digest_sha256: digest.toString("hex"),

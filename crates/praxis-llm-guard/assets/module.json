@@ -2,11 +2,11 @@
   "schema": "praxis-console-source-module-v1",
   "module_key": "praxis-llm-guard",
   "owner_service": "praxis-llm-guard",
-  "version": "0.4.7",
+  "version": "0.4.8",
   "shell_contract_version": "praxis-console-shell-v1",
-  "frontend_entry": "/praxis/modules/praxis-llm-guard/0.4.7/praxis-llm-guard-module.v0.4.7.js",
-  "content_digest_sha256": "e31e51e19827d9e87511bf78a5b2e64e166a063e7536e77f244bb90dc7886ab1",
-  "integrity": "sha256-4x5R4Zgn2eh1Eb94pbLmThZqBj51Nud/JEu5DceIarE=",
+  "frontend_entry": "/praxis/modules/praxis-llm-guard/0.4.8/praxis-llm-guard-module.v0.4.8.js",
+  "content_digest_sha256": "20fdbf7e2b08d444877857519f5919547d27b8d690759405b620b85719a74279",
+  "integrity": "sha256-IP2/fisI1ESHeFdRn1kZVH0nuNaQdZQFtiC4VxmnQnk=",
   "routes": [
     {
       "path": "/guard/reviews",
