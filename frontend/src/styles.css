@@ -42,6 +42,7 @@
 .pg-button-ghost { border-color: transparent; background: transparent; box-shadow: none; padding: 6px; }
 .pg-button:focus-visible, .pg-input:focus-visible, .pg-table tr:focus-visible { outline: 2px solid var(--pg-focus); outline-offset: 2px; }
 .pg-input { min-height: 42px; width: 100%; border: 1px solid #b9c5d6; border-radius: var(--praxis-control-radius, 8px); background: #fff; color: var(--pg-text); padding: 8px 14px; box-shadow: 0 1px 2px rgba(23, 25, 28, .04); font: inherit; font-size: 14px; transition: border-color 150ms, box-shadow 150ms; }
+.pg-input[aria-invalid="true"] { border-color: #b42318; box-shadow: 0 0 0 3px rgba(180, 35, 24, .14); }
 .pg-select { min-width: 130px; display: inline-flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; cursor: pointer; }
 .pg-select[data-disabled], .pg-select:disabled { background: var(--pg-soft); color: var(--pg-muted); cursor: not-allowed; opacity: .72; }
 .pg-toolbar .pg-select { width: auto; min-width: 140px; flex: 0 0 auto; }

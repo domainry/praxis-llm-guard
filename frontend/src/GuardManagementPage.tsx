@@ -304,12 +304,29 @@ function ReviewDialog({ finding, host, t, onOpenChange, onComplete }: { finding:
 function PolicyDialog({ open, host, t, onOpenChange, onComplete }: DialogProps) {
   const empty: CreatePolicyInput = { policyId: "", priority: 0, dispositions: { low: "allow", medium: "require_approval", high: "block", critical: "block" } };
   const [fields, setFields] = useState(empty);
+  const [invalidField, setInvalidField] = useState<"policyId" | "priority">();
   const mutation = useMutation();
-  useEffect(() => { if (!open) { setFields(empty); mutation.reset(); } }, [open]);
-  async function submit(event: React.FormEvent) { event.preventDefault(); if (!validIdentifier(fields.policyId) || fields.organizationId && !validIdentifier(fields.organizationId) || fields.roleKey && !validIdentifier(fields.roleKey)) return mutation.markInvalid(); await mutation.run(() => createPolicy(host, fields), onComplete); }
-  const update = <K extends keyof CreatePolicyInput>(key: K, value: CreatePolicyInput[K]) => setFields((current) => ({ ...current, [key]: value }));
-  return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={t.text("policyDialogTitle")} description={t.text("policyDialogDescription")} closeLabel={t.text("close")}><form className="pg-form" onSubmit={submit}><div className="pg-form-grid">
-    <Field label={t.text("policyId")}><Input value={fields.policyId} onChange={(event) => update("policyId", event.target.value)} required autoFocus /></Field><Field label={t.text("priority")}><Input type="number" value={fields.priority} onChange={(event) => update("priority", Number(event.target.value))} required /></Field><Field label={t.text("organizationId")}><praxis-choice config={{ label: t.text("organizationId"), value: fields.organizationId ?? "", load: host.choices?.organizations, custom: !host.choices?.organizations, onPick: value => update("organizationId", value || undefined) }} /></Field><Field label={t.text("roleKey")}><praxis-choice config={{ label: t.text("roleKey"), value: fields.roleKey ?? "", load: host.choices?.roles, custom: !host.choices?.roles, onPick: value => update("roleKey", value || undefined) }} /></Field><SourceField value={fields.source} t={t} onChange={(value) => update("source", value)} />
+  useEffect(() => { if (!open) { setFields(empty); setInvalidField(undefined); mutation.reset(); } }, [open]);
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setInvalidField(undefined);
+    const zh = t.locale === "zh-CN";
+    if (!validIdentifier(fields.policyId)) {
+      setInvalidField("policyId");
+      return mutation.markInvalid(zh ? "策略标识不能为空，且只能包含字母、数字、点、下划线、冒号或短横线。" : "Enter a valid policy ID.");
+    }
+    if (!Number.isInteger(fields.priority) || fields.priority < 0 || fields.priority > 10000) {
+      setInvalidField("priority");
+      return mutation.markInvalid(zh ? "优先级必须为 0–10000 之间的整数。" : "Priority must be an integer between 0 and 10000.");
+    }
+    if ((fields.organizationId && !validIdentifier(fields.organizationId)) || (fields.roleKey && !validIdentifier(fields.roleKey))) {
+      return mutation.markInvalid();
+    }
+    await mutation.run(() => createPolicy(host, fields), onComplete);
+  }
+  const update = <K extends keyof CreatePolicyInput>(key: K, value: CreatePolicyInput[K]) => { setInvalidField(undefined); setFields((current) => ({ ...current, [key]: value })); };
+  return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={t.text("policyDialogTitle")} description={t.text("policyDialogDescription")} closeLabel={t.text("close")}><form className="pg-form" noValidate onSubmit={submit}><div className="pg-form-grid">
+    <Field label={t.text("policyId")}><Input value={fields.policyId} aria-invalid={invalidField === "policyId" || undefined} onChange={(event) => update("policyId", event.target.value)} required autoFocus /></Field><Field label={t.text("priority")}><Input type="number" min={0} max={10000} step={1} value={fields.priority} aria-invalid={invalidField === "priority" || undefined} onChange={(event) => update("priority", Number(event.target.value))} required /></Field><Field label={t.text("organizationId")}><praxis-choice config={{ label: t.text("organizationId"), value: fields.organizationId ?? "", load: host.choices?.organizations, custom: !host.choices?.organizations, onPick: value => update("organizationId", value || undefined) }} /></Field><Field label={t.text("roleKey")}><praxis-choice config={{ label: t.text("roleKey"), value: fields.roleKey ?? "", load: host.choices?.roles, custom: !host.choices?.roles, onPick: value => update("roleKey", value || undefined) }} /></Field><SourceField value={fields.source} t={t} onChange={(value) => update("source", value)} />
     {(["low", "medium", "high", "critical"] as const).map((risk) => <Field key={risk} label={t.text(dispositionLabelKeys[risk])}><VerdictSelect value={fields.dispositions[risk]} t={t} onChange={(value) => update("dispositions", { ...fields.dispositions, [risk]: value })} /></Field>)}
   </div><MutationMessage mutation={mutation} t={t} /><FormActions mutation={mutation} t={t} onCancel={() => onOpenChange(false)} submit={t.text("publish")} /></form></DialogContent></Dialog>;
 }
@@ -418,12 +435,45 @@ function SimulationDialog({ open, host, t, onOpenChange }: { open: boolean; host
 
 function DetectorDialog({ open, host, t, onOpenChange, onComplete }: DialogProps) {
   const [fields, setFields] = useState<CreateDetectorInput>(() => emptyDetector());
+  const [invalidField, setInvalidField] = useState<string>();
   const mutation = useMutation();
-  useEffect(() => { if (!open) { setFields(emptyDetector()); mutation.reset(); } }, [open]);
-  const update = <K extends keyof CreateDetectorInput>(key: K, value: CreateDetectorInput[K]) => setFields((current) => ({ ...current, [key]: value }));
-  function updateRule(index: number, next: DetectorRule) { setFields((current) => ({ ...current, rules: current.rules.map((rule, ruleIndex) => ruleIndex === index ? next : rule) })); }
-  async function submit(event: React.FormEvent) { event.preventDefault(); if (!validIdentifier(fields.detectorId) || fields.rules.some((rule) => !validIdentifier(rule.ruleId))) return mutation.markInvalid(); await mutation.run(() => createDetector(host, fields), onComplete); }
-  return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={t.text("detectorDialogTitle")} description={t.text("detectorDialogDescription")} closeLabel={t.text("close")}><form className="pg-form" onSubmit={submit}>
+  useEffect(() => { if (!open) { setFields(emptyDetector()); setInvalidField(undefined); mutation.reset(); } }, [open]);
+  const update = <K extends keyof CreateDetectorInput>(key: K, value: CreateDetectorInput[K]) => { setInvalidField(undefined); setFields((current) => ({ ...current, [key]: value })); };
+  function updateRule(index: number, next: DetectorRule) { setInvalidField(undefined); setFields((current) => ({ ...current, rules: current.rules.map((rule, ruleIndex) => ruleIndex === index ? next : rule) })); }
+  async function submit(event: React.FormEvent) {
+    event.preventDefault();
+    setInvalidField(undefined);
+    const zh = t.locale === "zh-CN";
+    if (!validIdentifier(fields.detectorId)) {
+      setInvalidField("detectorId");
+      return mutation.markInvalid(zh ? "检测规则集标识不能为空，且只能包含字母、数字、点、下划线、冒号或短横线。" : "Enter a valid detector ID.");
+    }
+    if (!Number.isInteger(fields.priority) || fields.priority < 0 || fields.priority > 10000) {
+      setInvalidField("priority");
+      return mutation.markInvalid(zh ? "优先级必须为 0–10000 之间的整数。" : "Priority must be an integer between 0 and 10000.");
+    }
+    for (let i = 0; i < fields.rules.length; i += 1) {
+      const rule = fields.rules[i]!;
+      if (!validIdentifier(rule.ruleId)) {
+        setInvalidField(`ruleId-${i}`);
+        return mutation.markInvalid(zh ? `第 ${i + 1} 条规则的规则标识无效。` : `Enter a valid rule ID for rule ${i + 1}.`);
+      }
+      if (!rule.name.trim()) {
+        setInvalidField(`ruleName-${i}`);
+        return mutation.markInvalid(zh ? `请填写第 ${i + 1} 条规则的名称。` : `Enter a name for rule ${i + 1}.`);
+      }
+      if (!rule.category.trim()) {
+        setInvalidField(`ruleCategory-${i}`);
+        return mutation.markInvalid(zh ? `请填写第 ${i + 1} 条规则的分类。` : `Enter a category for rule ${i + 1}.`);
+      }
+      if (!rule.condition || Object.keys(rule.condition).length === 0) {
+        setInvalidField(`ruleCondition-${i}`);
+        return mutation.markInvalid(zh ? `第 ${i + 1} 条规则的匹配条件 JSON 无效或为空。` : `Rule ${i + 1} condition JSON is invalid or empty.`);
+      }
+    }
+    await mutation.run(() => createDetector(host, fields), onComplete);
+  }
+  return <Dialog open={open} onOpenChange={(next) => { if (!mutation.loading) onOpenChange(next); }}><DialogContent title={t.text("detectorDialogTitle")} description={t.text("detectorDialogDescription")} closeLabel={t.text("close")}><form className="pg-form" noValidate onSubmit={submit}>
     <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center", marginBottom: "8px" }}>
       <span style={{ fontSize: "12px", color: "#64748b" }}>企业安全模板：</span>
       {detectorTemplates.map((tpl) => (
@@ -433,16 +483,16 @@ function DetectorDialog({ open, host, t, onOpenChange, onComplete }: DialogProps
       ))}
     </div>
     <div className="pg-form-grid">
-    <Field label={t.text("detectorId")}><Input value={fields.detectorId} onChange={(event) => update("detectorId", event.target.value)} required autoFocus /></Field><Field label={t.text("priority")}><Input type="number" value={fields.priority} onChange={(event) => update("priority", Number(event.target.value))} required /></Field><Field label={t.text("organizationId")}><praxis-choice config={{ label: t.text("organizationId"), value: fields.organizationId ?? "", load: host.choices?.organizations, custom: !host.choices?.organizations, onPick: value => update("organizationId", value || undefined) }} /></Field><Field label={t.text("roleKey")}><praxis-choice config={{ label: t.text("roleKey"), value: fields.roleKey ?? "", load: host.choices?.roles, custom: !host.choices?.roles, onPick: value => update("roleKey", value || undefined) }} /></Field><SourceField value={fields.source} t={t} onChange={(value) => update("source", value)} /><Field label={t.text("aggregation")}><Select value={fields.aggregation} onChange={(event) => update("aggregation", event.target.value as "max" | "sum")}><option value="max">{t.text("maximum")}</option><option value="sum">{t.text("sum")}</option></Select></Field>
+    <Field label={t.text("detectorId")}><Input value={fields.detectorId} aria-invalid={invalidField === "detectorId" || undefined} onChange={(event) => update("detectorId", event.target.value)} required autoFocus /></Field><Field label={t.text("priority")}><Input type="number" min={0} max={10000} step={1} value={fields.priority} aria-invalid={invalidField === "priority" || undefined} onChange={(event) => update("priority", Number(event.target.value))} required /></Field><Field label={t.text("organizationId")}><praxis-choice config={{ label: t.text("organizationId"), value: fields.organizationId ?? "", load: host.choices?.organizations, custom: !host.choices?.organizations, onPick: value => update("organizationId", value || undefined) }} /></Field><Field label={t.text("roleKey")}><praxis-choice config={{ label: t.text("roleKey"), value: fields.roleKey ?? "", load: host.choices?.roles, custom: !host.choices?.roles, onPick: value => update("roleKey", value || undefined) }} /></Field><SourceField value={fields.source} t={t} onChange={(value) => update("source", value)} /><Field label={t.text("aggregation")}><Select value={fields.aggregation} onChange={(event) => update("aggregation", event.target.value as "max" | "sum")}><option value="max">{t.text("maximum")}</option><option value="sum">{t.text("sum")}</option></Select></Field>
     {(["medium", "high", "critical"] as const).map((risk) => <Field key={risk} label={t.text(thresholdLabelKeys[risk])}><Input type="number" min={0} max={100} value={fields.thresholds[risk]} onChange={(event) => update("thresholds", { ...fields.thresholds, [risk]: Number(event.target.value) })} required /></Field>)}
-  </div><div className="pg-rule-editor"><header><h3>{t.text("rules")}</h3><Button type="button" onClick={() => update("rules", [...fields.rules, emptyRule(fields.rules.length + 1)])}><Plus size={15} />{t.text("addRule")}</Button></header>{fields.rules.map((rule, index) => <RuleEditor key={index} rule={rule} t={t} canRemove={fields.rules.length > 1} onChange={(next) => updateRule(index, next)} onRemove={() => update("rules", fields.rules.filter((_, ruleIndex) => ruleIndex !== index))} />)}</div>
+  </div><div className="pg-rule-editor"><header><h3>{t.text("rules")}</h3><Button type="button" onClick={() => update("rules", [...fields.rules, emptyRule(fields.rules.length + 1)])}><Plus size={15} />{t.text("addRule")}</Button></header>{fields.rules.map((rule, index) => <RuleEditor key={index} index={index} invalidField={invalidField} rule={rule} t={t} canRemove={fields.rules.length > 1} onChange={(next) => updateRule(index, next)} onRemove={() => update("rules", fields.rules.filter((_, ruleIndex) => ruleIndex !== index))} />)}</div>
   <MutationMessage mutation={mutation} t={t} /><FormActions mutation={mutation} t={t} onCancel={() => onOpenChange(false)} submit={t.text("publish")} /></form></DialogContent></Dialog>;
 }
 
-function RuleEditor({ rule, t, canRemove, onChange, onRemove }: { rule: DetectorRule; t: Translator; canRemove: boolean; onChange(rule: DetectorRule): void; onRemove(): void }) {
+function RuleEditor({ rule, index, invalidField, t, canRemove, onChange, onRemove }: { rule: DetectorRule; index: number; invalidField?: string; t: Translator; canRemove: boolean; onChange(rule: DetectorRule): void; onRemove(): void }) {
   const [condition, setCondition] = useState(() => JSON.stringify(rule.condition, null, 2));
   function updateCondition(value: string) { setCondition(value); try { onChange({ ...rule, condition: JSON.parse(value) as DetectorCondition }); } catch { onChange({ ...rule, condition: {} }); } }
-  return <section className="pg-rule-card"><div className="pg-form-grid"><Field label={t.text("ruleId")}><Input value={rule.ruleId} onChange={(event) => onChange({ ...rule, ruleId: event.target.value })} required /></Field><Field label={t.text("ruleName")}><Input value={rule.name} onChange={(event) => onChange({ ...rule, name: event.target.value })} required /></Field><Field label={t.text("category")}><Input value={rule.category} onChange={(event) => onChange({ ...rule, category: event.target.value })} required /></Field><Field label={t.text("mode")}><Select value={rule.mode} onChange={(event) => onChange({ ...rule, mode: event.target.value as DetectorRule["mode"] })}><option value="enforce">{t.text("enforce")}</option><option value="shadow">{t.text("shadow")}</option><option value="disabled">{t.text("disabled")}</option></Select></Field><Field label={t.text("priority")}><Input type="number" value={rule.priority} onChange={(event) => onChange({ ...rule, priority: Number(event.target.value) })} /></Field><Field label={t.text("riskScore")}><Input type="number" min={0} max={100} value={rule.riskScore} onChange={(event) => onChange({ ...rule, riskScore: Number(event.target.value) })} /></Field><Field label={t.text("samplePercentage")}><Input type="number" min={0} max={100} value={rule.samplePercentage} onChange={(event) => onChange({ ...rule, samplePercentage: Number(event.target.value) })} /></Field></div><Field label={t.text("condition")}><Textarea rows={6} value={condition} onChange={(event) => updateCondition(event.target.value)} spellCheck={false} /></Field>{canRemove ? <Button type="button" variant="danger" onClick={onRemove}>{t.text("removeRule")}</Button> : null}</section>;
+  return <section className="pg-rule-card"><div className="pg-form-grid"><Field label={t.text("ruleId")}><Input value={rule.ruleId} aria-invalid={invalidField === `ruleId-${index}` || undefined} onChange={(event) => onChange({ ...rule, ruleId: event.target.value })} required /></Field><Field label={t.text("ruleName")}><Input value={rule.name} aria-invalid={invalidField === `ruleName-${index}` || undefined} onChange={(event) => onChange({ ...rule, name: event.target.value })} required /></Field><Field label={t.text("category")}><Input value={rule.category} aria-invalid={invalidField === `ruleCategory-${index}` || undefined} onChange={(event) => onChange({ ...rule, category: event.target.value })} required /></Field><Field label={t.text("mode")}><Select value={rule.mode} onChange={(event) => onChange({ ...rule, mode: event.target.value as DetectorRule["mode"] })}><option value="enforce">{t.text("enforce")}</option><option value="shadow">{t.text("shadow")}</option><option value="disabled">{t.text("disabled")}</option></Select></Field><Field label={t.text("priority")}><Input type="number" min={0} max={10000} value={rule.priority} onChange={(event) => onChange({ ...rule, priority: Number(event.target.value) })} /></Field><Field label={t.text("riskScore")}><Input type="number" min={0} max={100} value={rule.riskScore} onChange={(event) => onChange({ ...rule, riskScore: Number(event.target.value) })} /></Field><Field label={t.text("samplePercentage")}><Input type="number" min={0} max={100} value={rule.samplePercentage} onChange={(event) => onChange({ ...rule, samplePercentage: Number(event.target.value) })} /></Field></div><Field label={t.text("condition")}><Textarea rows={6} aria-invalid={invalidField === `ruleCondition-${index}` || undefined} value={condition} onChange={(event) => updateCondition(event.target.value)} spellCheck={false} /></Field>{canRemove ? <Button type="button" variant="danger" onClick={onRemove}>{t.text("removeRule")}</Button> : null}</section>;
 }
 
 function ReleaseConfirmation({ item, host, t, onOpenChange, onComplete }: { item: ReleaseItem; host: PraxisGuardHost; t: Translator; onOpenChange(open: boolean): void; onComplete(): void }) {
@@ -456,19 +506,19 @@ function ReleaseConfirmation({ item, host, t, onOpenChange, onComplete }: { item
 }
 
 interface DialogProps { open: boolean; host: PraxisGuardHost; t: Translator; onOpenChange(open: boolean): void; onComplete(): void }
-interface MutationState { loading: boolean; error?: ApiFailure; invalid: boolean; run(operation: () => Promise<unknown>, complete: () => void): Promise<void>; reset(): void; markInvalid(): void }
+interface MutationState { loading: boolean; error?: ApiFailure; invalid: boolean; invalidMessage?: string; run(operation: () => Promise<unknown>, complete: () => void): Promise<void>; reset(): void; markInvalid(message?: string): void }
 
 function useMutation(): MutationState {
-  const [state, setState] = useState<{ loading: boolean; error?: ApiFailure; invalid: boolean }>({ loading: false, invalid: false });
+  const [state, setState] = useState<{ loading: boolean; error?: ApiFailure; invalid: boolean; invalidMessage?: string }>({ loading: false, invalid: false });
   return {
     ...state,
     async run(operation, complete) { setState({ loading: true, invalid: false }); try { await operation(); setState({ loading: false, invalid: false }); complete(); } catch (error) { setState({ loading: false, invalid: false, error: asFailure(error) }); } },
     reset() { setState({ loading: false, invalid: false }); },
-    markInvalid() { setState({ loading: false, invalid: true }); },
+    markInvalid(invalidMessage?: string) { setState({ loading: false, invalid: true, invalidMessage }); },
   };
 }
 
-function MutationMessage({ mutation, t }: { mutation: MutationState; t: Translator }) { const message = mutation.invalid ? t.text("invalidInput") : mutation.error ? failureText(mutation.error, t) : ""; return message ? <p className="pg-error" role="alert">{message}</p> : null; }
+function MutationMessage({ mutation, t }: { mutation: MutationState; t: Translator }) { const message = mutation.invalid ? (mutation.invalidMessage ?? t.text("invalidInput")) : mutation.error ? failureText(mutation.error, t) : ""; return message ? <p className="pg-error" role="alert">{message}</p> : null; }
 function FormActions({ mutation, t, onCancel, submit }: { mutation: MutationState; t: Translator; onCancel(): void; submit: string }) { return <div className="pg-dialog-actions"><Button type="button" onClick={onCancel} disabled={mutation.loading}>{t.text("cancel")}</Button><Button type="submit" variant="primary" disabled={mutation.loading}>{submit}</Button></div>; }
 function SourceField({ value, t, onChange }: { value?: MessageSource; t: Translator; onChange(value?: MessageSource): void }) { return <Field label={t.text("messageSource")}><Select value={value ?? ""} onChange={(event) => onChange((event.target.value || undefined) as MessageSource | undefined)}><option value="">{t.text("anySource")}</option>{messageSources.map((source) => <option key={source} value={source}>{translatedSource(source, t)}</option>)}</Select></Field>; }
 function VerdictSelect({ value, t, onChange }: { value: Verdict; t: Translator; onChange(value: Verdict): void }) { return <Select value={value} onChange={(event) => onChange(event.target.value as Verdict)}><option value="allow">{t.text("allow")}</option><option value="sanitize">{t.text("sanitize")}</option><option value="require_approval">{t.text("requireApproval")}</option><option value="block">{t.text("block")}</option><option value="quarantine">{t.text("quarantine")}</option></Select>; }

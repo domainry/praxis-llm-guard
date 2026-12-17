@@ -5,8 +5,8 @@
   "version": "0.4.12",
   "shell_contract_version": "praxis-console-shell-v1",
   "frontend_entry": "/praxis/modules/praxis-llm-guard/0.4.12/praxis-llm-guard-module.v0.4.12.js",
-  "content_digest_sha256": "36fe8221446a3ec85e996125403a59ccf59f6c708ebcf365f4e621fda95cb571",
-  "integrity": "sha256-Nv6CIURqPshemWElQDpZzPWfbHCOvPNl9OYh/alctXE=",
+  "content_digest_sha256": "698832dfe2157b62453a996d30d0a820b99c071df8e06bc50e204dd784ca3182",
+  "integrity": "sha256-aYgy3+IVe2JFOpltMNCoILmcBx344GvFDiBN14TKMYI=",
   "routes": [
     {
       "path": "/guard/reviews",
