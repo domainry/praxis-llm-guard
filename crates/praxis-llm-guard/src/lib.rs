@@ -12,6 +12,7 @@ mod management_projection;
 mod management_security;
 mod monitoring;
 mod network_policy;
+mod otlp_trace;
 mod permission_catalog;
 mod permission_usage;
 mod risk_backend;
@@ -78,7 +79,11 @@ pub async fn run() -> Result<()> {
         permission_usage,
     )?
     .merge(browser_identity::router(browser_identity))
-    .merge(frontend_module::router()?);
+    .merge(frontend_module::router()?)
+    .layer(axum::middleware::from_fn_with_state(
+        otlp_trace::OtlpTracer::from_env("praxis-llm-guard"),
+        otlp_trace::trace_middleware,
+    ));
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
         .context("bind Praxis LLM Guard HTTP listener")?;
