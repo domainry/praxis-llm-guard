@@ -165,6 +165,22 @@ pub fn write_openmetrics(snapshot: &ObservationEnvelope) -> String {
         write_optional(&mut output, "domainry_owner_slo_good", key, slo.good);
         write_optional(&mut output, "domainry_owner_slo_bad", key, slo.bad);
     }
+    output.push_str("# HELP praxis_llm_guard_otlp_spans_dropped_total Total OTLP spans dropped by praxis-llm-guard due to full exporter queue.\n");
+    output.push_str("# TYPE praxis_llm_guard_otlp_spans_dropped_total gauge\n");
+    write_metric(
+        &mut output,
+        "praxis_llm_guard_otlp_spans_dropped_total",
+        &[("owner", OWNER)],
+        crate::otlp_trace::dropped_span_count() as f64,
+    );
+    output.push_str("# HELP praxis_llm_guard_otlp_export_failed_total Total OTLP span exports that failed or received non-2xx from collector.\n");
+    output.push_str("# TYPE praxis_llm_guard_otlp_export_failed_total gauge\n");
+    write_metric(
+        &mut output,
+        "praxis_llm_guard_otlp_export_failed_total",
+        &[("owner", OWNER)],
+        crate::otlp_trace::export_failed_span_count() as f64,
+    );
     output.push_str("# EOF\n");
     output
 }
