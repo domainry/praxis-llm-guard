@@ -18,12 +18,24 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
     sync::mpsc,
 };
 
 static SPAN_SEQ: AtomicU64 = AtomicU64::new(1);
+static DROPPED_SPANS: AtomicU64 = AtomicU64::new(0);
+static EXPORT_FAILED_SPANS: AtomicU64 = AtomicU64::new(0);
+
+#[allow(dead_code)]
+pub fn dropped_span_count() -> u64 {
+    DROPPED_SPANS.load(Ordering::Relaxed)
+}
+
+#[allow(dead_code)]
+pub fn export_failed_span_count() -> u64 {
+    EXPORT_FAILED_SPANS.load(Ordering::Relaxed)
+}
 
 #[derive(Clone)]
 pub struct OtlpTracer {
@@ -71,7 +83,18 @@ impl OtlpTracer {
             tokio::spawn(async move {
                 while let Some(sp) = rx.recv().await {
                     let body = encode_otlp_json(&svc_clone, &env_name, &version, &sp);
-                    let _ = post_otlp_json(&host_port, &base_path, &body).await;
+                    if let Err(err) = post_otlp_json(&host_port, &base_path, &body).await {
+                        let failed = EXPORT_FAILED_SPANS.fetch_add(1, Ordering::Relaxed) + 1;
+                        if failed == 1 || failed % 50 == 0 {
+                            eprintln!(
+                                r#"{{"level":"WARN","service":"{}","event":"otlp.export.failed","trace_id":"{}","failed_total":{},"error_code":"{}"}}"#,
+                                escape_json(&svc_clone),
+                                sp.trace_id,
+                                failed,
+                                escape_json(&err.to_string()),
+                            );
+                        }
+                    }
                 }
             });
             Some(tx)
@@ -134,20 +157,59 @@ pub async fn trace_middleware(
             .insert(HeaderName::from_static("traceparent"), val);
     }
 
+    let duration_ms = end_ns.saturating_sub(start_ns) / 1_000_000;
+    let mut queued_span_id: Option<&str> = None;
     if let Some(tx) = &tracer.tx {
-        let _ = tx.try_send(SpanRecord {
-            trace_id,
-            span_id,
-            parent_span_id,
-            name: format!("{method} {path}"),
-            method,
-            path,
-            status_code,
-            tenant_id,
-            start_ns,
-            end_ns,
-        });
+        if tx
+            .try_send(SpanRecord {
+                trace_id: trace_id.clone(),
+                span_id: span_id.clone(),
+                parent_span_id,
+                name: format!("{method} {path}"),
+                method: method.clone(),
+                path: path.clone(),
+                status_code,
+                tenant_id: tenant_id.clone(),
+                start_ns,
+                end_ns,
+            })
+            .is_err()
+        {
+            let dropped = DROPPED_SPANS.fetch_add(1, Ordering::Relaxed) + 1;
+            if dropped == 1 || dropped % 100 == 0 {
+                eprintln!(
+                    r#"{{"level":"WARN","service":"{}","event":"otlp.span.dropped","trace_id":"{}","dropped_total":{},"reason":"exporter_queue_full"}}"#,
+                    escape_json(&tracer.service_name),
+                    trace_id,
+                    dropped,
+                );
+            }
+        } else {
+            queued_span_id = Some(span_id.as_str());
+        }
     }
+
+    let (level, event, outcome) = if status_code >= 500 {
+        ("ERROR", "http.request.failed", "failed")
+    } else if status_code >= 400 {
+        ("WARN", "http.request.failed", "failed")
+    } else {
+        ("INFO", "http.request.completed", "ok")
+    };
+    let tenant_json = tenant_id
+        .as_deref()
+        .map(|t| format!(r#","tenant_id":"{}""#, escape_json(t)))
+        .unwrap_or_default();
+    let span_json = queued_span_id
+        .map(|s| format!(r#","span_id":"{s}""#))
+        .unwrap_or_default();
+    println!(
+        r#"{{"level":"{level}","service":"{svc}","event":"{event}","trace_id":"{tid}"{span_json}{tenant_json},"method":"{method}","path":"{path}","http_status":{status_code},"duration_ms":{duration_ms},"outcome":"{outcome}"}}"#,
+        svc = escape_json(&tracer.service_name),
+        tid = trace_id,
+        method = escape_json(&method),
+        path = escape_json(&path),
+    );
 
     resp
 }
@@ -258,8 +320,36 @@ async fn post_otlp_json(host_port: &str, base_path: &str, body: &str) -> std::io
     let mut stream = tokio::time::timeout(Duration::from_secs(2), TcpStream::connect(host_port))
         .await
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "otlp connect timeout"))??;
-    stream.write_all(req.as_bytes()).await?;
+    tokio::time::timeout(Duration::from_secs(2), stream.write_all(req.as_bytes()))
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "otlp write timeout"))??;
+    let mut buf = [0u8; 256];
+    let n = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf))
+        .await
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "otlp read timeout"))??;
     let _ = stream.shutdown().await;
+    if n == 0 {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::UnexpectedEof,
+            "otlp empty response",
+        ));
+    }
+    let header_line = std::str::from_utf8(&buf[..n])
+        .unwrap_or("")
+        .lines()
+        .next()
+        .unwrap_or("");
+    let status = header_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(0);
+    if !(200..300).contains(&status) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Other,
+            format!("otlp collector http status {status}"),
+        ));
+    }
     Ok(())
 }
 
