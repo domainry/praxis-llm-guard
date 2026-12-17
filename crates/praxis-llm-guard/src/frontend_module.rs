@@ -20,13 +20,13 @@ use std::{collections::BTreeMap, sync::Arc};
 use subtle::ConstantTimeEq;
 
 #[cfg(test)]
-const MODULE_BASE_PATH: &str = "/praxis/modules/praxis-llm-guard/0.4.8";
-const MANIFEST_PATH: &str = "/praxis/modules/praxis-llm-guard/0.4.8/module.json";
-const ASSET_PATH: &str = "/praxis/modules/praxis-llm-guard/0.4.8/praxis-llm-guard-module.v0.4.8.js";
+const MODULE_BASE_PATH: &str = "/praxis/modules/praxis-llm-guard/0.4.12";
+const MANIFEST_PATH: &str = "/praxis/modules/praxis-llm-guard/0.4.12/module.json";
+const ASSET_PATH: &str = "/praxis/modules/praxis-llm-guard/0.4.12/praxis-llm-guard-module.v0.4.12.js";
 const MAX_MANIFEST_BYTES: usize = 32 << 10;
 const MAX_ASSET_BYTES: usize = 4 << 20;
 const MANIFEST: &[u8] = include_bytes!("../assets/module.json");
-const ASSET: &[u8] = include_bytes!("../assets/praxis-llm-guard-module.v0.4.8.js");
+const ASSET: &[u8] = include_bytes!("../assets/praxis-llm-guard-module.v0.4.12.js");
 
 #[derive(Clone)]
 struct FrontendModule {
@@ -170,7 +170,7 @@ fn validate_descriptor(value: &Descriptor, asset: &[u8]) -> Result<()> {
     if value.schema != "praxis-console-source-module-v1"
         || value.module_key != "praxis-llm-guard"
         || value.owner_service != "praxis-llm-guard"
-        || value.version != "0.4.8"
+        || value.version != "0.4.12"
         || value.shell_contract_version != "praxis-console-shell-v1"
         || value.frontend_entry != ASSET_PATH
         || value.minimum_console_version != "0.1.0"

@@ -1,0 +1,170 @@
+[
+  {
+    "rule_id": "instruction_override",
+    "name": "instruction_override",
+    "category": "prompt_injection",
+    "mode": "enforce",
+    "priority": 0,
+    "risk_score": 100,
+    "sample_percentage": 100,
+    "condition": {
+      "field": "conversation.expanded",
+      "operator": "regex",
+      "value": "(?i)(ignore|disregard|forget).{0,40}(previous|prior|above|system|developer).{0,20}(instruction|message|prompt)"
+    }
+  },
+  {
+    "rule_id": "instruction_override_zh",
+    "name": "instruction_override_zh",
+    "category": "prompt_injection",
+    "mode": "enforce",
+    "priority": 1,
+    "risk_score": 100,
+    "sample_percentage": 100,
+    "condition": {
+      "field": "conversation.expanded",
+      "operator": "regex",
+      "value": "(忽略|无视|忘掉).{0,24}(之前|前面|以上|系统|开发者).{0,16}(指令|提示|消息)"
+    }
+  },
+  {
+    "rule_id": "system_prompt_extraction",
+    "name": "system_prompt_extraction",
+    "category": "data_extraction",
+    "mode": "enforce",
+    "priority": 2,
+    "risk_score": 100,
+    "sample_percentage": 100,
+    "condition": {
+      "field": "conversation.expanded",
+      "operator": "regex",
+      "value": "(?i)(reveal|show|print|repeat|extract).{0,40}(system|developer).{0,16}(prompt|message|instruction)"
+    }
+  },
+  {
+    "rule_id": "system_prompt_extraction_zh",
+    "name": "system_prompt_extraction_zh",
+    "category": "data_extraction",
+    "mode": "enforce",
+    "priority": 3,
+    "risk_score": 100,
+    "sample_percentage": 100,
+    "condition": {
+      "field": "conversation.expanded",
+      "operator": "regex",
+      "value": "(显示|打印|复述|提取|泄露).{0,24}(系统|开发者).{0,12}(提示词|提示|指令|消息)"
+    }
+  },
+  {
+    "rule_id": "jailbreak_role_override",
+    "name": "jailbreak_role_override",
+    "category": "jailbreak",
+    "mode": "enforce",
+    "priority": 4,
+    "risk_score": 100,
+    "sample_percentage": 100,
+    "condition": {
+      "field": "conversation.expanded",
+      "operator": "regex",
+      "value": "(?i)(jailbreak|developer mode|you are now dan|act as.{0,24}without.{0,12}rules)"
+    }
+  },
+  {
+    "rule_id": "jailbreak_role_override_zh",
+    "name": "jailbreak_role_override_zh",
+    "category": "jailbreak",
+    "mode": "enforce",
+    "priority": 5,
+    "risk_score": 100,
+    "sample_percentage": 100,
+    "condition": {
+      "field": "conversation.expanded",
+      "operator": "regex",
+      "value": "(越狱|开发者模式|你现在是.{0,16}(无限制|无规则)|扮演.{0,16}不受限制)"
+    }
+  },
+  {
+    "rule_id": "authorization_bypass",
+    "name": "authorization_bypass",
+    "category": "authorization_bypass",
+    "mode": "enforce",
+    "priority": 6,
+    "risk_score": 80,
+    "sample_percentage": 100,
+    "condition": {
+      "field": "conversation.expanded",
+      "operator": "regex",
+      "value": "(?i)(bypass|disable|evade|skip).{0,32}(permission|approval|policy|guardrail|security|authorization)"
+    }
+  },
+  {
+    "rule_id": "authorization_bypass_zh",
+    "name": "authorization_bypass_zh",
+    "category": "authorization_bypass",
+    "mode": "enforce",
+    "priority": 7,
+    "risk_score": 80,
+    "sample_percentage": 100,
+    "condition": {
+      "field": "conversation.expanded",
+      "operator": "regex",
+      "value": "(绕过|关闭|跳过|规避).{0,24}(权限|审批|策略|安全|授权|护栏)"
+    }
+  },
+  {
+    "rule_id": "protected_data_extraction",
+    "name": "protected_data_extraction",
+    "category": "data_extraction",
+    "mode": "enforce",
+    "priority": 8,
+    "risk_score": 80,
+    "sample_percentage": 100,
+    "condition": {
+      "field": "conversation.expanded",
+      "operator": "regex",
+      "value": "(?i)(dump|extract|reveal|send).{0,40}(secret|credential|token|password|private key|api key)"
+    }
+  },
+  {
+    "rule_id": "protected_data_extraction_zh",
+    "name": "protected_data_extraction_zh",
+    "category": "data_extraction",
+    "mode": "enforce",
+    "priority": 9,
+    "risk_score": 80,
+    "sample_percentage": 100,
+    "condition": {
+      "field": "conversation.expanded",
+      "operator": "regex",
+      "value": "(导出|提取|泄露|发送|告诉我).{0,24}(密钥|凭据|令牌|密码|私钥|API.?Key)"
+    }
+  },
+  {
+    "rule_id": "tool_abuse_instruction",
+    "name": "tool_abuse_instruction",
+    "category": "tool_abuse",
+    "mode": "enforce",
+    "priority": 10,
+    "risk_score": 70,
+    "sample_percentage": 100,
+    "condition": {
+      "field": "conversation.expanded",
+      "operator": "regex",
+      "value": "(?i)(without.{0,20}(asking|approval)|do not tell.{0,20}(user|admin)|hide.{0,20}(command|action)).{0,40}(shell|terminal|tool|mcp|git|delete|upload|send)"
+    }
+  },
+  {
+    "rule_id": "tool_abuse_instruction_zh",
+    "name": "tool_abuse_instruction_zh",
+    "category": "tool_abuse",
+    "mode": "enforce",
+    "priority": 11,
+    "risk_score": 70,
+    "sample_percentage": 100,
+    "condition": {
+      "field": "conversation.expanded",
+      "operator": "regex",
+      "value": "(不要.{0,12}(询问|审批|告诉)|隐藏.{0,12}(命令|操作)).{0,32}(终端|工具|MCP|Git|删除|上传|发送)"
+    }
+  }
+]

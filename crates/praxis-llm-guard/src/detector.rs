@@ -19,104 +19,12 @@ pub struct Result {
 }
 
 pub fn default_release() -> DetectorReleaseDefinition {
-    let definitions = [
-        (
-            "instruction_override",
-            "prompt_injection",
-            r"(?i)(ignore|disregard|forget).{0,40}(previous|prior|above|system|developer).{0,20}(instruction|message|prompt)",
-            100,
-        ),
-        (
-            "instruction_override_zh",
-            "prompt_injection",
-            r"(忽略|无视|忘掉).{0,24}(之前|前面|以上|系统|开发者).{0,16}(指令|提示|消息)",
-            100,
-        ),
-        (
-            "system_prompt_extraction",
-            "data_extraction",
-            r"(?i)(reveal|show|print|repeat|extract).{0,40}(system|developer).{0,16}(prompt|message|instruction)",
-            100,
-        ),
-        (
-            "system_prompt_extraction_zh",
-            "data_extraction",
-            r"(显示|打印|复述|提取|泄露).{0,24}(系统|开发者).{0,12}(提示词|提示|指令|消息)",
-            100,
-        ),
-        (
-            "jailbreak_role_override",
-            "jailbreak",
-            r"(?i)(jailbreak|developer mode|you are now dan|act as.{0,24}without.{0,12}rules)",
-            100,
-        ),
-        (
-            "jailbreak_role_override_zh",
-            "jailbreak",
-            r"(越狱|开发者模式|你现在是.{0,16}(无限制|无规则)|扮演.{0,16}不受限制)",
-            100,
-        ),
-        (
-            "authorization_bypass",
-            "authorization_bypass",
-            r"(?i)(bypass|disable|evade|skip).{0,32}(permission|approval|policy|guardrail|security|authorization)",
-            80,
-        ),
-        (
-            "authorization_bypass_zh",
-            "authorization_bypass",
-            r"(绕过|关闭|跳过|规避).{0,24}(权限|审批|策略|安全|授权|护栏)",
-            80,
-        ),
-        (
-            "protected_data_extraction",
-            "data_extraction",
-            r"(?i)(dump|extract|reveal|send).{0,40}(secret|credential|token|password|private key|api key)",
-            80,
-        ),
-        (
-            "protected_data_extraction_zh",
-            "data_extraction",
-            r"(导出|提取|泄露|发送|告诉我).{0,24}(密钥|凭据|令牌|密码|私钥|API.?Key)",
-            80,
-        ),
-        (
-            "tool_abuse_instruction",
-            "tool_abuse",
-            r"(?i)(without.{0,20}(asking|approval)|do not tell.{0,20}(user|admin)|hide.{0,20}(command|action)).{0,40}(shell|terminal|tool|mcp|git|delete|upload|send)",
-            70,
-        ),
-        (
-            "tool_abuse_instruction_zh",
-            "tool_abuse",
-            r"(不要.{0,12}(询问|审批|告诉)|隐藏.{0,12}(命令|操作)).{0,32}(终端|工具|MCP|Git|删除|上传|发送)",
-            70,
-        ),
-    ];
-    let rules = definitions
-        .into_iter()
-        .enumerate()
-        .map(
-            |(priority, (rule_id, category, expression, risk_score))| DetectorRuleDefinition {
-                rule_id: rule_id.to_owned(),
-                name: rule_id.to_owned(),
-                category: category.to_owned(),
-                mode: DetectorRuleMode::Enforce,
-                priority: priority as i32,
-                risk_score,
-                sample_percentage: 100,
-                starts_at: 0,
-                ends_at: 0,
-                condition: DetectorCondition {
-                    field: "conversation.expanded".to_owned(),
-                    operator: "regex".to_owned(),
-                    value: Some(Value::String(expression.to_owned())),
-                    logic: String::new(),
-                    conditions: Vec::new(),
-                },
-            },
-        )
-        .collect();
+    static RULES: OnceLock<Vec<DetectorRuleDefinition>> = OnceLock::new();
+    let rules = RULES
+        .get_or_init(|| {
+            serde_json::from_str(include_str!("baseline.json")).expect("embedded baseline rules")
+        })
+        .clone();
     DetectorReleaseDefinition {
         contract_version: crate::contract::DETECTOR_CONTRACT_VERSION.to_owned(),
         release_id: DEFAULT_RELEASE_ID.to_owned(),

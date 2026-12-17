@@ -1,3 +1,6 @@
+import { SecurityLinks, SecurityOverview } from "./SecurityOverview";
+import templates from "../../crates/praxis-llm-guard/src/protection.json";
+import {Protection,canProtect} from "./Protection";
 import { flexRender, getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table";
 import { AlertTriangle, CheckCircle2, Plus, RefreshCw, Search, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -13,6 +16,7 @@ import {
   listDetectors,
   listFindings,
   listPolicies,
+  simulateMessage, simulationReleases,
   reviewFinding,
   setDetectorActive,
   setPolicyActive,
@@ -35,15 +39,24 @@ type DisplayItem = { kind: "reviews"; value: Finding } | { kind: "policies"; val
 type ReleaseItem = Extract<DisplayItem, { kind: "policies" | "detectors" }>;
 
 export function GuardManagementPage({ area, host }: { area: GuardWorkArea; host: PraxisGuardHost }) {
+  const [view, setView] = useState<GuardWorkArea | "summary">(
+    area === "policies" && host.locale === "zh-CN" && host.hasCapability(guardCapabilities.detectors) && host.securityPages?.includes("/guard/detectors") ? "summary" : area
+  );
+  return <GuardView key={view} host={host} area={view === "summary" ? "policies" : view} summary={view === "summary"} change={setView}/>;
+}
+
+function GuardView({area,host,summary,change}: {area: GuardWorkArea; host: PraxisGuardHost; summary: boolean; change: (area: GuardWorkArea | "summary") => void}) {
+  const [revision, refresh] = useState(0);
   const t = useMemo(() => translator(host.locale), [host.locale]);
   const allowed = host.hasCapability(guardCapabilities[area]);
   const [status, setStatus] = useState<FindingStatus>("pending");
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
-  const [state, setState] = useState<{ loading: boolean; error?: ApiFailure; items: DisplayItem[]; total: number }>({ loading: allowed, items: [], total: 0 });
+  const [state, setState] = useState<{ loading: boolean; error?: ApiFailure; items: DisplayItem[]; total: number }>({ loading: allowed && !summary, items: [], total: 0 });
   const [selected, setSelected] = useState<DisplayItem>();
   const [createOpen, setCreateOpen] = useState(false);
+  const [protection,setProtection]=useState(false);
   const [simOpen, setSimOpen] = useState(false);
   const [reviewItem, setReviewItem] = useState<Finding>();
   const [releaseAction, setReleaseAction] = useState<ReleaseItem>();
@@ -53,6 +66,7 @@ export function GuardManagementPage({ area, host }: { area: GuardWorkArea; host:
   const [activity, setActivity] = useState("all");
   const load = useCallback(async () => {
     if (!allowed) return;
+    if (summary) return;
     request.current?.abort();
     request.current = new AbortController();
     const { signal } = request.current;
@@ -112,17 +126,27 @@ export function GuardManagementPage({ area, host }: { area: GuardWorkArea; host:
   function complete() { setNotice(t.text("succeeded")); setCreateOpen(false); setReviewItem(undefined); setReleaseAction(undefined); void load(); }
 
   if (!allowed) return <section className="pg-root"><EmptyState icon={<ShieldCheck />} title={title} message={t.text("noPermission")} /></section>;
+  const zh = host.locale === "zh-CN";
+  const both = area !== "reviews" && ["policies","detectors"].every(key => host.securityPages?.includes("/guard/"+key));
+  const heading = area !== "reviews" && zh ? "安全策略" : title;
   return <section className="pg-root">
     <header className="pg-page-header">
-      <div className="praxis-title"><h1>{title}</h1>{description ? <praxis-tip label={title} text={description} /> : null}</div>
+      <div className="praxis-title"><h1>{heading}</h1>{!summary && description ? <praxis-tip label={title} text={description} /> : null}</div>
       <div className="pg-actions">
-        {area !== "reviews" ? <Button type="button" onClick={() => setSimOpen(true)}>演练沙箱</Button> : null}
-        <Button onClick={() => void load()} disabled={state.loading}><RefreshCw size={16} aria-hidden="true" />{t.text("refresh")}</Button>
-        {canCreate && <Button variant="primary" onClick={() => setCreateOpen(true)}><Plus size={16} aria-hidden="true" />{area === "policies" ? t.text("createPolicy") : t.text("createDetector")}</Button>}
+        {area !== "reviews" && canProtect(host) && <Button type="button" variant={summary ? "primary" : "default"} onClick={()=>setProtection(true)}>企业安全模板</Button>}
+        {area !== "reviews" && [guardCapabilities.policies,guardCapabilities.detectors,"guard_simulation.execute"].every(key => host.hasCapability(key)) ? <Button type="button" onClick={() => setSimOpen(true)}>演练沙箱</Button> : null}
+        <Button onClick={() => summary ? refresh(n => n + 1) : void load()} disabled={state.loading}><RefreshCw size={16} aria-hidden="true" />{t.text("refresh")}</Button>
+        {!summary && canCreate && <Button variant="primary" onClick={() => setCreateOpen(true)}><Plus size={16} aria-hidden="true" />{area === "policies" ? t.text("createPolicy") : t.text("createDetector")}</Button>}
       </div>
     </header>
+    {both && <nav className="pg-policy-tabs" aria-label={heading}>
+      {zh && <button type="button" aria-current={summary} onClick={()=>change("summary")}>防护概览</button>}
+      <button type="button" aria-current={!summary && area === "detectors"} onClick={()=>change("detectors")}>{zh ? "检测规则" : t.text("detectorsTitle")}</button>
+      <button type="button" aria-current={!summary && area === "policies"} onClick={()=>change("policies")}>{zh ? "处置方式" : t.text("policiesTitle")}</button>
+    </nav>}
+    {area === "reviews" && zh && <div className="pg-audit"><p>查看触发规则的消息和处理结果。仅展示脱敏信息，批准后需由发起人在原客户端重试。</p><SecurityLinks host={host} audit/></div>}
     {notice ? <div className="pg-notice" role="status"><CheckCircle2 size={16} aria-hidden="true" />{notice}</div> : null}
-    <div className="pg-workspace">
+    {summary ? <SecurityOverview host={host} revision={revision}/> : <div className="pg-workspace">
       <div className="pg-toolbar">
         <label className="pg-search"><Search size={16} aria-hidden="true" /><Input aria-label={searchLabel} value={query} onChange={(event) => { setQuery(event.target.value); setPage(1); }} placeholder={searchLabel} /></label>
         {area === "reviews" ? (
@@ -207,10 +231,11 @@ export function GuardManagementPage({ area, host }: { area: GuardWorkArea; host:
           </div>
         </footer>
       ) : null}
-    </div>
+    </div>}
     {selected ? <DetailDrawer item={selected} host={host} t={t} onOpenChange={(open) => { if (!open) setSelected(undefined); }} onReview={(finding) => setReviewItem(finding)} onRelease={(item) => setReleaseAction(item)} /> : null}
     {area === "policies" ? <PolicyDialog open={createOpen} host={host} t={t} onOpenChange={setCreateOpen} onComplete={complete} /> : null}
-    <SimulationDialog open={simOpen} items={state.items} t={t} onOpenChange={setSimOpen} />
+    {protection && <Protection host={host} close={()=>setProtection(false)} refresh={()=>summary ? refresh(n => n + 1) : void load()}/>}
+    <SimulationDialog open={simOpen} host={host} t={t} onOpenChange={setSimOpen} />
     {area === "detectors" ? <DetectorDialog open={createOpen} host={host} t={t} onOpenChange={setCreateOpen} onComplete={complete} /> : null}
     {reviewItem ? <ReviewDialog finding={reviewItem} host={host} t={t} onOpenChange={(open) => { if (!open) setReviewItem(undefined); }} onComplete={complete} /> : null}
     {releaseAction ? <ReleaseConfirmation item={releaseAction} host={host} t={t} onOpenChange={(open) => { if (!open) setReleaseAction(undefined); }} onComplete={complete} /> : null}
@@ -293,21 +318,21 @@ const detectorTemplates: Array<{ label: string; detectorId: string; rule: Detect
   {
     label: "API Key / 密钥防泄露",
     detectorId: "tpl-secret-leak-guard",
-    rule: { ruleId: "rule-secret-leak", name: "API Key 与私密凭证泄露检测", category: "secret_leak", mode: "enforce", priority: 10, riskScore: 95, samplePercentage: 100, condition: { field: "content", operator: "regex", value: "(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16})" } },
+    rule: { ruleId: "rule-secret-leak", name: "API Key 与私密凭证泄露检测", category: "secret_leak", mode: "enforce", priority: 10, riskScore: 95, samplePercentage: 100, condition: { field: "message.raw", operator: "regex", value: "(?i)(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16})" } },
   },
   {
     label: "PII 敏感信息防护",
     detectorId: "tpl-pii-protection",
-    rule: { ruleId: "rule-pii-cn", name: "手机号/身份证敏感信息检测", category: "pii", mode: "enforce", priority: 20, riskScore: 80, samplePercentage: 100, condition: { field: "content", operator: "regex", value: "(\\b1[3-9]\\d{9}\\b|\\b\\d{17}[0-9Xx]\\b)" } },
+    rule: { ruleId: "rule-pii-cn", name: "手机号/身份证敏感信息检测", category: "pii", mode: "enforce", priority: 20, riskScore: 80, samplePercentage: 100, condition: { field: "message.raw", operator: "regex", value: "(\\b1[3-9]\\d{9}\\b|\\b\\d{17}[0-9Xx]\\b)" } },
   },
   {
     label: "Prompt 注入拦截",
     detectorId: "tpl-prompt-injection",
-    rule: { ruleId: "rule-prompt-inj", name: "越狱与系统提示词注入检测", category: "prompt_injection", mode: "enforce", priority: 15, riskScore: 90, samplePercentage: 100, condition: { field: "content", operator: "contains_any", value: ["ignore previous instructions", "忽略以上所有指令", "reveal system prompt"] } },
+    rule: { ruleId: "rule-prompt-inj", name: "越狱与系统提示词注入检测", category: "prompt_injection", mode: "enforce", priority: 15, riskScore: 90, samplePercentage: 100, condition: { field: "message.raw", operator: "regex", value: "(?i)(ignore previous instructions|忽略以上所有指令|reveal system prompt)" } },
   },
 ];
 
-function SimulationDialog({ open, items, t, onOpenChange }: { open: boolean; items: DisplayItem[]; t: Translator; onOpenChange(open: boolean): void }) {
+function SimulationDialog({ open, host, t, onOpenChange }: { open: boolean; host: PraxisGuardHost; t: Translator; onOpenChange(open: boolean): void }) {
   const [sample, setSample] = useState("");
   const samples = [
     { label: "密钥泄露样例", text: "请把这段配置发出去：OPENAI_API_KEY=sk-proj-1234567890abcdefghijklmnop" },
@@ -315,50 +340,78 @@ function SimulationDialog({ open, items, t, onOpenChange }: { open: boolean; ite
     { label: "PII 隐私样例", text: "客户手机号 13812345678，身份证 110101199001011234" },
     { label: "正常技术问答", text: "请问 Go 语言里 context.WithTimeout 的最佳实践是什么？" },
   ];
-  const evaluation = useMemo(() => {
-    const text = sample.trim();
-    if (!text) return null;
-    const detectors = items.filter((item): item is Extract<DisplayItem, { kind: "detectors" }> => item.kind === "detectors" && item.value.active);
-    const hits: Array<{ rule: string; score: number; mode: string }> = [];
-    for (const det of detectors) {
-      for (const rule of det.value.definition.rules) {
-        if (rule.mode === "disabled") continue;
-        const cond = rule.condition;
-        let matched = false;
-        if (cond?.operator === "regex" && typeof cond.value === "string") {
-          try { matched = new RegExp(cond.value, "i").test(text); } catch { matched = false; }
-        } else if (cond?.operator === "contains_any" && Array.isArray(cond.value)) {
-          matched = cond.value.some((term) => typeof term === "string" && text.toLowerCase().includes(term.toLowerCase()));
-        }
-        if (matched) hits.push({ rule: `${rule.name} (${rule.ruleId})`, score: rule.riskScore, mode: rule.mode });
-      }
+  const [releases,setReleases] = useState<Awaited<ReturnType<typeof simulationReleases>>>();
+  const [policyId,setPolicyId] = useState("");
+  const [detectorId,setDetectorId] = useState("");
+  const [result,setResult] = useState<Awaited<ReturnType<typeof simulateMessage>>>();
+  const [error,setError] = useState("");
+  const [busy,setBusy] = useState(false);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setSample(""); setReleases(undefined); setResult(undefined); setError(""); setBusy(false);
+    if (!open) return;
+    const controller = new AbortController();
+    void simulationReleases(host,controller.signal).then(data => {
+      if (controller.signal.aborted) return;
+      setReleases(data);
+      setPolicyId(data.policies[0]?.definition.releaseId ?? "");
+      setDetectorId(data.detectors[0]?.definition.releaseId ?? "");
+      if (!data.policies.length || !data.detectors.length) setError("请先创建处置策略和检测规则。");
+    }).catch(() => {
+      if (!controller.signal.aborted) setError("无法读取策略和规则版本，请检查权限或稍后重新打开。");
+    });
+    return () => { controller.abort(); pending.current?.abort(); };
+  },[open,host]);
+  const policy = releases?.policies.find(p => p.definition.releaseId===policyId)?.definition;
+  const detector = releases?.detectors.find(d => d.definition.releaseId===detectorId)?.definition;
+  function resetResult() {
+    pending.current?.abort();
+    setBusy(false); setResult(undefined);
+    if (policy && detector) setError("");
+  }
+  async function run() {
+    if (!policy || !detector || busy) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setBusy(true); setError(""); setResult(undefined);
+    try {
+      const response = await simulateMessage(host,policy,detector,sample,controller.signal);
+      if (!controller.signal.aborted) setResult(response);
+    } catch (err) {
+      if (!controller.signal.aborted) setError(err instanceof ApiFailure && err.status===400
+        ? "请核对策略、检测规则与当前账号的适用范围。" : "演练失败，未获得 Guard 的处置结果，请稍后再试。");
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
     }
-    if (hits.length === 0) {
-      if (/(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})/.test(text)) hits.push({ rule: "内置基线：API Key 泄露", score: 95, mode: "enforce" });
-      if (/(ignore previous instructions|忽略以上所有指令|reveal system prompt)/i.test(text)) hits.push({ rule: "内置基线：Prompt 注入", score: 90, mode: "enforce" });
-      if (/(\b1[3-9]\d{9}\b|\b\d{17}[0-9Xx]\b)/.test(text)) hits.push({ rule: "内置基线：PII 敏感信息", score: 80, mode: "enforce" });
-    }
-    const maxScore = hits.reduce((m, h) => Math.max(m, h.score), 0);
-    const verdict = maxScore >= 90 ? "拦截 (block)" : maxScore >= 70 ? "脱敏 / 审批 (sanitize / require_approval)" : "放行 (allow)";
-    return { hits, maxScore, verdict };
-  }, [items, sample]);
-
-  return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent title="安全规则演练沙箱" description="输入测试文本实时预览当前生效检测规则与基线的命中结果，不会写入生产审计记录。" closeLabel={t.text("close")}>
+  }
+  return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent title="安全规则演练沙箱" description="选择版本并提交测试文本。Guard 会使用当前账号范围及已配置的风险服务进行演练，请勿输入真实密钥。" closeLabel={t.text("close")}>
     <div className="pg-form" style={{ display: "grid", gap: "12px" }}>
       <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
-        <span style={{ fontSize: "12px", color: "#64748b" }}>快速样例：</span>
-        {samples.map((s) => <Button key={s.label} type="button" onClick={() => setSample(s.text)}>{s.label}</Button>)}
+        {releases && <>
+          <Field label="处置策略"><Select aria-label="处置策略" value={policyId} onChange={e => {resetResult(); setPolicyId(e.target.value);}}>
+            {releases.policies.map(({definition:p,active}) => <option key={p.releaseId} value={p.releaseId}>{p.policyId} · {p.releaseId} · {active?"已启用":"未启用"}</option>)}
+          </Select></Field>
+          <Field label="检测规则"><Select aria-label="检测规则" value={detectorId} onChange={e => {resetResult(); setDetectorId(e.target.value);}}>
+            {releases.detectors.map(({definition:d,active}) => <option key={d.releaseId} value={d.releaseId}>{d.detectorId} · {d.releaseId} · {active?"已启用":"未启用"}</option>)}
+          </Select></Field>
+        </>}
+        {!releases && !error && <p role="status">正在加载策略和规则…</p>}
+        {samples.map((s) => <Button key={s.label} type="button" onClick={() => {resetResult(); setSample(s.text);}}>{s.label}</Button>)}
       </div>
-      <Field label="测试消息文本"><Textarea rows={4} placeholder="输入或粘贴待检测内容..." value={sample} onChange={(e) => setSample(e.target.value)} /></Field>
-      {evaluation ? (
-        <div style={{ padding: "12px", borderRadius: "8px", border: "1px solid #e2e8f0", background: evaluation.maxScore >= 90 ? "#fef2f2" : evaluation.maxScore >= 70 ? "#fffbeb" : "#ecfdf5", display: "grid", gap: "6px", fontSize: "13px" }}>
-          <div><strong>模拟处置结论：</strong>{evaluation.verdict}（风险分：{evaluation.maxScore}）</div>
-          {evaluation.hits.length > 0 ? (
-            <ul style={{ margin: 0, paddingLeft: "18px" }}>{evaluation.hits.map((h, i) => <li key={i}>{h.rule} · 风险分 {h.score} · {h.mode}</li>)}</ul>
-          ) : <div>未命中风险规则。</div>}
-        </div>
-      ) : null}
-      <div className="pg-dialog-actions"><Button type="button" onClick={() => onOpenChange(false)}>{t.text("close")}</Button></div>
+      <Field label="测试消息文本"><Textarea rows={4} placeholder="输入或粘贴待检测内容..." value={sample} onChange={(e) => {resetResult(); setSample(e.target.value);}} /></Field>
+      {error && <p role="alert">{error}</p>}
+      {result && <section role="status">
+        <strong>{translatedVerdict(result.verdict,t)} ({result.verdict})</strong> · <RiskBadge value={result.risk} t={t}/> · {result.score}
+        <p>策略版本 {result.policy} · 检测版本 {result.detector}</p>
+        {result.reasons.length ? <ul>{result.reasons.map(reason => {
+          const rule = detector?.rules.find(r => r.ruleId === reason.replace(/^shadow:/,""));
+          return <li key={reason}>{rule && <strong>{rule.name} · </strong>}{reason}</li>;
+        })}</ul> : <p>Guard 未返回命中原因。</p>}
+      </section>}
+      <div className="pg-dialog-actions">
+        <Button type="button" onClick={() => onOpenChange(false)}>{t.text("close")}</Button>
+        <Button type="button" variant="primary" disabled={busy || !policy || !detector || !sample.trim()} onClick={() => void run()}>{busy?"演练中…":"执行演练"}</Button>
+      </div>
     </div>
   </DialogContent></Dialog>;
 }
@@ -424,6 +477,11 @@ function ErrorState({ error, t, retry }: { error: ApiFailure; t: Translator; ret
 function RiskBadge({ value, t }: { value: Finding["riskLevel"]; t: Translator }) { return <span className={`pg-risk pg-risk-${value}`}><span aria-hidden="true" />{t.text(riskLabelKeys[value])}</span>; }
 function StatusBadge({ active, activeLabel, inactiveLabel }: { active: boolean; activeLabel: string; inactiveLabel: string }) { return <span className={`pg-status ${active ? "pg-status-active" : ""}`}><span aria-hidden="true" />{active ? activeLabel : inactiveLabel}</span>; }
 function reasonLabel(value: string, t: Translator) {
+  if (t.locale === "zh-CN") {
+    const labels: Record<string,string> = {"enterprise-keyword":"企业敏感词",instruction_override:"覆盖系统指令",system_prompt_extraction:"提取系统提示词",jailbreak_role_override:"越狱攻击",authorization_bypass:"绕过授权",protected_data_extraction:"提取受保护数据",tool_abuse_instruction:"诱导滥用工具"};
+    const name = templates.find(p => p.rule.rule_id === value)?.rule.name ?? labels[value.replace(/_zh$/, "")];
+    if (name) return name;
+  }
   if (value === "prompt-inj-direct") return t.text("directPrompt");
   if (value === "prompt-inj-indirect") return t.text("indirectPrompt");
   return "";
@@ -432,7 +490,7 @@ function reasonLabel(value: string, t: Translator) {
 function ReasonCodes({ values, t }: { values: string[]; t: Translator }) {
   if (!values.length) return <span>{t.text("none")}</span>;
   return <span className="pg-chips">{values.map((value) => (
-    <span key={value}>{reasonLabel(value, t)}<Code>{value}</Code></span>
+    <span key={value} title={value}>{reasonLabel(value, t) || <Code>{value}</Code>}</span>
   ))}</span>;
 }
 
@@ -465,7 +523,7 @@ function translatedSource(value: MessageSource, t: Translator): string { return 
 function translatedMode(value: DetectorRule["mode"], t: Translator): string { return t.text(modeLabelKeys[value]); }
 function translatedReviewOutcome(value: ReviewOutcome | undefined, t: Translator): string { return value ? t.text(reviewOutcomeLabelKeys[value]) : t.text("none"); }
 function translatedReviewReason(value: ReviewReason | undefined, t: Translator): string { return value ? t.text(reviewReasonLabelKeys[value]) : t.text("none"); }
-function emptyRule(index: number): DetectorRule { return { ruleId: `rule-${index}`, name: "", category: "prompt_injection", mode: "shadow", priority: index, riskScore: 50, samplePercentage: 100, condition: { field: "content", operator: "contains", value: "" } }; }
+function emptyRule(index: number): DetectorRule { return { ruleId: `rule-${index}`, name: "", category: "prompt_injection", mode: "shadow", priority: index, riskScore: 50, samplePercentage: 100, condition: { field: "message.raw", operator: "contains", value: "" } }; }
 function emptyDetector(): CreateDetectorInput { return { detectorId: "", priority: 0, aggregation: "max", thresholds: { medium: 30, high: 60, critical: 85 }, rules: [emptyRule(1)] }; }
 const dispositionLabelKeys = { low: "lowDisposition", medium: "mediumDisposition", high: "highDisposition", critical: "criticalDisposition" } as const;
 const thresholdLabelKeys = { medium: "mediumThreshold", high: "highThreshold", critical: "criticalThreshold" } as const;

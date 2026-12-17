@@ -219,7 +219,7 @@ async function setReleaseActive<T>(host: PraxisGuardHost, resource: string, rele
   const response = await request(host, `${basePath}/${resource}/${encodeURIComponent(releaseId)}/${active ? "activate" : "deactivate"}`, {
     method: "POST",
     headers: { ...mutationHeaders(), "If-Match": `"${revision}"` },
-    body: JSON.stringify(active ? { rollout_percentage: rollout } : {}),
+    body: active ? JSON.stringify({ rollout_percentage: rollout }) : undefined,
     signal,
   });
   return parseVersioned(response, parser);
@@ -316,17 +316,17 @@ export function parseDetectorRelease(value: unknown): DetectorRelease {
   if (!record(value) || !exactKeys(value, ["definition", "revision", "active", "rollout_percentage", ...(value.activated_at === undefined ? [] : ["activated_at"])]) || !record(value.definition)) invalidResponse();
   const definition = value.definition;
   const optional = ["organization_id", "role_key", "source"].filter((key) => key in definition);
-  if (!exactKeys(definition, ["contract_version", "release_id", "detector_id", "priority", "aggregation", "thresholds", "rules", "created_at", ...optional]) || !validIdentifier(definition.contract_version) || !validIdentifier(definition.release_id) || !validIdentifier(definition.detector_id) || ("organization_id" in definition && !validIdentifier(definition.organization_id)) || ("role_key" in definition && !validIdentifier(definition.role_key)) || ("source" in definition && !isSource(definition.source)) || !safeInteger(definition.priority) || (definition.aggregation !== "max" && definition.aggregation !== "sum") || !isThresholds(definition.thresholds) || !Array.isArray(definition.rules) || definition.rules.length < 1 || definition.rules.length > 128 || !positiveInteger(definition.created_at) || !positiveInteger(value.revision) || typeof value.active !== "boolean" || !integerRange(value.rollout_percentage, 0, 100) || ("activated_at" in value && !positiveInteger(value.activated_at)) || value.active !== (value.rollout_percentage > 0) || value.active !== ("activated_at" in value)) invalidResponse();
+  if (!exactKeys(definition, ["contract_version", "release_id", "detector_id", "priority", "aggregation", "thresholds", "rules", "created_at", ...optional]) || !validIdentifier(definition.contract_version) || !validIdentifier(definition.release_id) || !validIdentifier(definition.detector_id) || ("organization_id" in definition && !validIdentifier(definition.organization_id)) || ("role_key" in definition && !validIdentifier(definition.role_key)) || ("source" in definition && !isSource(definition.source)) || !safeInteger(definition.priority) || (definition.aggregation !== "max" && definition.aggregation !== "sum") || !isThresholds(definition.thresholds) || !Array.isArray(definition.rules) || definition.rules.length < 1 || definition.rules.length > 512 || !positiveInteger(definition.created_at) || !positiveInteger(value.revision) || typeof value.active !== "boolean" || !integerRange(value.rollout_percentage, 0, 100) || ("activated_at" in value && !positiveInteger(value.activated_at)) || value.active !== (value.rollout_percentage > 0) || value.active !== ("activated_at" in value)) invalidResponse();
   return {
     definition: { contractVersion: definition.contract_version, releaseId: definition.release_id, detectorId: definition.detector_id, ...(typeof definition.organization_id === "string" ? { organizationId: definition.organization_id } : {}), ...(typeof definition.role_key === "string" ? { roleKey: definition.role_key } : {}), ...(isSource(definition.source) ? { source: definition.source } : {}), priority: definition.priority, aggregation: definition.aggregation, thresholds: parseThresholds(definition.thresholds), rules: definition.rules.map(parseRule), createdAt: definition.created_at },
     revision: value.revision, active: value.active, rolloutPercentage: value.rollout_percentage, ...(typeof value.activated_at === "number" ? { activatedAt: value.activated_at } : {}),
   };
 }
 
-function parseRule(value: unknown): DetectorRule {
+export function parseRule(value: unknown): DetectorRule {
   if (!record(value)) invalidResponse();
   const optional = ["starts_at", "ends_at"].filter((key) => key in value);
-  if (!exactKeys(value, ["rule_id", "name", "category", "mode", "priority", "risk_score", "sample_percentage", "condition", ...optional]) || !validIdentifier(value.rule_id) || !validText(value.name, 512) || !validText(value.category, 200) || (value.mode !== "enforce" && value.mode !== "shadow" && value.mode !== "disabled") || !safeInteger(value.priority) || !integerRange(value.risk_score, 0, 100) || !integerRange(value.sample_percentage, 0, 100) || ("starts_at" in value && !positiveInteger(value.starts_at)) || ("ends_at" in value && !positiveInteger(value.ends_at)) || !validCondition(value.condition, 0)) invalidResponse();
+  if (!exactKeys(value, ["rule_id", "name", "category", "mode", "priority", "risk_score", "sample_percentage", "condition", ...optional]) || !validIdentifier(value.rule_id) || !validText(value.name, 512) || !validText(value.category, 200) || (value.mode !== "enforce" && value.mode !== "shadow" && value.mode !== "disabled") || !safeInteger(value.priority) || !integerRange(value.risk_score, 1, 10000) || !integerRange(value.sample_percentage, 1, 100) || ("starts_at" in value && !positiveInteger(value.starts_at)) || ("ends_at" in value && !positiveInteger(value.ends_at)) || !validCondition(value.condition, 0)) invalidResponse();
   return { ruleId: value.rule_id, name: value.name, category: value.category, mode: value.mode, priority: value.priority, riskScore: value.risk_score, samplePercentage: value.sample_percentage, ...(typeof value.starts_at === "number" ? { startsAt: value.starts_at } : {}), ...(typeof value.ends_at === "number" ? { endsAt: value.ends_at } : {}), condition: value.condition };
 }
 
@@ -367,7 +367,7 @@ function isOutcome(value: unknown): value is ReviewOutcome { return typeof value
 function isReason(value: unknown): value is ReviewReason { return typeof value === "string" && reasons.has(value as ReviewReason); }
 function isDispositions(value: unknown): value is Record<keyof RiskDispositions, Verdict> { return record(value) && exactKeys(value, ["low", "medium", "high", "critical"]) && [value.low, value.medium, value.high, value.critical].every(isVerdict); }
 function parseDispositions(value: unknown): RiskDispositions { if (!isDispositions(value)) invalidResponse(); return { low: value.low, medium: value.medium, high: value.high, critical: value.critical }; }
-function isThresholds(value: unknown): value is { medium: number; high: number; critical: number } { return record(value) && exactKeys(value, ["medium", "high", "critical"]) && integerRange(value.medium, 0, 100) && integerRange(value.high, 0, 100) && integerRange(value.critical, 0, 100) && value.medium <= value.high && value.high <= value.critical; }
+function isThresholds(value: unknown): value is { medium: number; high: number; critical: number } { return record(value) && exactKeys(value, ["medium", "high", "critical"]) && integerRange(value.medium, 1, 10000) && integerRange(value.high, 1, 10000) && integerRange(value.critical, 1, 10000) && value.medium < value.high && value.high < value.critical; }
 function parseThresholds(value: unknown): { medium: number; high: number; critical: number } { if (!isThresholds(value)) invalidResponse(); return value; }
 function stringArray(value: unknown, maximumItems: number, maximumLength: number): value is string[] { return Array.isArray(value) && value.length <= maximumItems && value.every((item) => validText(item, maximumLength)); }
 function enumArray<T extends string>(value: unknown, allowed: Set<T>, maximum: number): value is T[] { return Array.isArray(value) && value.length <= maximum && value.every((item) => typeof item === "string" && allowed.has(item as T)); }
@@ -380,3 +380,51 @@ function record(value: unknown): value is Record<string, unknown> { return typeo
 function exactKeys(value: Record<string, unknown>, expected: string[]): boolean { const actual = Object.keys(value).sort(); const sorted = [...expected].sort(); return actual.length === sorted.length && actual.every((key, index) => key === sorted[index]); }
 function invalidRequest(): never { throw new ApiFailure(400, "invalid_request"); }
 function invalidResponse(): never { throw new ApiFailure(502, "invalid_response"); }
+
+export async function simulationReleases(host: PraxisGuardHost, signal: AbortSignal) {
+  async function all<T extends PolicyRelease | DetectorRelease>(fetchPage: (host: PraxisGuardHost, page: number, limit: number, signal: AbortSignal) => Promise<ReleaseList<T>>) {
+    const items = new Map<string,T>();
+    for (let page=1; ;page++) {
+      signal.throwIfAborted();
+      const batch = await fetchPage(host, page, 100, signal);
+      const previous = items.size;
+      for (const item of batch.items) items.set(item.definition.releaseId,item);
+      if (items.size >= batch.total) return [...items.values()].sort((a,b) => Number(b.active)-Number(a.active));
+      if (previous === items.size) invalidResponse();
+    }
+  }
+  const [policies,detectors] = await Promise.all([all(listPolicies),all(listDetectors)]);
+  return {policies,detectors};
+}
+
+export async function simulateMessage(host: PraxisGuardHost, policy: PolicyRelease["definition"], detector: DetectorRelease["definition"], content: string, signal?: AbortSignal) {
+  if (!content.trim() || !host.hasCapability("guard_simulation.execute")) invalidRequest();
+  for (const key of ["source","organizationId","roleKey"] as const) {
+    if (policy[key] && detector[key] && policy[key] !== detector[key]) invalidRequest();
+  }
+  const scope = (release: typeof policy | typeof detector) => ({
+    contract_version:release.contractVersion, release_id:release.releaseId, organization_id:release.organizationId,
+    role_key:release.roleKey, source:release.source, priority:release.priority, created_at:release.createdAt,
+  });
+  const scenario = crypto.randomUUID();
+  const contract = "conversation-message-simulation-v1";
+  const response = await request(host, basePath + "/conversation-messages/simulate", {
+    method:"POST", signal, headers:{"Content-Type":"application/json","Idempotency-Key":scenario},
+    body:JSON.stringify({
+      contract_version:contract, scenario_id:scenario,
+      message:{contract_version:"conversation-message-admission-v1",idempotency_key:scenario,
+        source:policy.source ?? detector.source ?? "api",workspace_id:"simulation",session_id:scenario,
+        conversation_revision:"simulation",message_id:scenario,message_use:"prompt",run_id:scenario,content},
+      policy:{...scope(policy),policy_id:policy.policyId,dispositions:policy.dispositions},
+      detector:{...scope(detector),detector_id:detector.detectorId,aggregation:detector.aggregation,
+        thresholds:detector.thresholds,rules:detector.rules.map(ruleWire)},
+    }),
+  });
+  const data = await json(response,256*1024);
+  if (!record(data) || data.contract_version!==contract || data.scenario_id!==scenario ||
+      data.policy_revision!==policy.releaseId || !validText(data.detector_release,200) ||
+      !isVerdict(data.verdict) || !isRisk(data.risk_level) || !nonNegativeInteger(data.risk_score) ||
+      (data.reason_codes!==undefined && !stringArray(data.reason_codes,1024,512))) invalidResponse();
+  return {verdict:data.verdict, risk:data.risk_level, score:data.risk_score, detector:data.detector_release,
+    policy:data.policy_revision, reasons:(data.reason_codes ?? []) as string[]};
+}

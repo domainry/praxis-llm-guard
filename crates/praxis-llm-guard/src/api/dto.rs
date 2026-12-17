@@ -58,6 +58,7 @@ impl EvaluateMessageBody {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct EvaluateContextBody {
+    pub(super) actor: Option<crate::contract::PlaygroundActor>,
     pub(super) contract_version: String,
     pub(super) idempotency_key: String,
     pub(super) runtime_id: String,
@@ -74,6 +75,7 @@ pub(super) struct EvaluateContextBody {
 impl EvaluateContextBody {
     pub(super) fn bind(self, principal: &ServicePrincipal) -> EvaluateContextRequest {
         EvaluateContextRequest {
+            actor: self.actor,
             contract_version: self.contract_version,
             idempotency_key: self.idempotency_key,
             tenant_id: principal.tenant_id.clone(),

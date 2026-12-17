@@ -586,7 +586,18 @@ fn normalize_context_request(
     input.route_revision = input.route_revision.trim().to_owned();
     input.context_id = input.context_id.trim().to_owned();
     input.media_type = input.media_type.trim().to_ascii_lowercase();
-    if input.contract_version != CONTEXT_ADMISSION_CONTRACT_VERSION
+    let actor_valid = match (&input.source, &input.actor) {
+        (ContextSource::Playground, Some(actor)) => {
+            valid_identifier(&actor.user_id, 200)
+                && (actor.organization_id.is_empty()
+                    || valid_identifier(&actor.organization_id, 200))
+                && (actor.role_key.is_empty() || valid_identifier(&actor.role_key, 200))
+        }
+        (ContextSource::Playground, None) => false,
+        (_, actor) => actor.is_none(),
+    };
+    if !actor_valid
+        || input.contract_version != CONTEXT_ADMISSION_CONTRACT_VERSION
         || [
             &input.idempotency_key,
             &input.tenant_id,
@@ -622,6 +633,7 @@ fn normalize_context_request(
 
 fn context_as_message(input: &EvaluateContextRequest) -> EvaluateConversationMessageRequest {
     let source = match input.source {
+        ContextSource::Playground => "playground",
         ContextSource::ToolResult => "context_tool_result",
         ContextSource::Web => "context_web",
         ContextSource::KnowledgeBase => "context_knowledge_base",
@@ -632,9 +644,21 @@ fn context_as_message(input: &EvaluateContextRequest) -> EvaluateConversationMes
         contract_version: CONTRACT_VERSION.to_owned(),
         idempotency_key: input.idempotency_key.clone(),
         tenant_id: input.tenant_id.clone(),
-        organization_id: String::new(),
-        user_id: input.runtime_id.clone(),
-        role_key: "runtime".to_owned(),
+        organization_id: input
+            .actor
+            .as_ref()
+            .map(|a| a.organization_id.clone())
+            .unwrap_or_default(),
+        user_id: input
+            .actor
+            .as_ref()
+            .map(|a| a.user_id.clone())
+            .unwrap_or_else(|| input.runtime_id.clone()),
+        role_key: input
+            .actor
+            .as_ref()
+            .map(|a| a.role_key.clone())
+            .unwrap_or_else(|| "runtime".to_owned()),
         device_id: String::new(),
         source: input.source.message_source(),
         workspace_id: input.workspace_id.clone(),
@@ -762,7 +786,7 @@ fn stored_response_json(response: &EvaluateConversationMessageResponse) -> AppRe
     serde_json::to_vec(&stored).map_err(AppError::internal)
 }
 
-fn admission_claims(
+pub(super) fn admission_claims(
     input: &EvaluateConversationMessageRequest,
     response: &EvaluateConversationMessageResponse,
     admission_kind: AdmissionKind,

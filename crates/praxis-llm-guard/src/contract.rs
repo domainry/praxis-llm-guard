@@ -340,6 +340,7 @@ pub struct RiskSignalResponse {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ContextSource {
+    Playground,
     ToolResult,
     Web,
     KnowledgeBase,
@@ -350,7 +351,7 @@ pub enum ContextSource {
 impl ContextSource {
     pub fn message_source(self) -> MessageSource {
         match self {
-            Self::Web => MessageSource::Web,
+            Self::Web | Self::Playground => MessageSource::Web,
             Self::KnowledgeBase | Self::Attachment => MessageSource::Integration,
             Self::ToolResult | Self::Repository => MessageSource::Agent,
         }
@@ -360,6 +361,8 @@ impl ContextSource {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EvaluateContextRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor: Option<PlaygroundActor>,
     pub contract_version: String,
     pub idempotency_key: String,
     pub tenant_id: String,
@@ -372,6 +375,16 @@ pub struct EvaluateContextRequest {
     pub source: ContextSource,
     pub media_type: String,
     pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlaygroundActor {
+    pub user_id: String,
+    #[serde(default)]
+    pub organization_id: String,
+    #[serde(default)]
+    pub role_key: String,
 }
 
 impl EvaluateContextRequest {
