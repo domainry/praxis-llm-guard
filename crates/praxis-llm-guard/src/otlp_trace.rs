@@ -117,10 +117,17 @@ pub async fn trace_middleware(
     mut req: Request<Body>,
     next: Next,
 ) -> Response {
-    let path = req.uri().path().to_string();
-    if skip_path(&path) {
+    let raw_path = req.uri().path().to_string();
+    if skip_path(&raw_path) {
         return next.run(req).await;
     }
+    let path = normalize_route_template(&raw_path);
+    let request_id = req
+        .headers()
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s.len() <= 128);
 
     let method = req.method().as_str().to_string();
     let incoming_tp = req
@@ -140,17 +147,23 @@ pub async fn trace_middleware(
             .insert(HeaderName::from_static("traceparent"), val);
     }
 
-    let tenant_id = req
+    let auth_header = req
         .headers()
-        .get("x-tenant-id")
+        .get("authorization")
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty() && s.len() <= 64);
+        .map(ToString::to_string);
 
     let start_ns = now_unix_nanos();
     let mut resp = next.run(req).await;
     let end_ns = now_unix_nanos();
     let status_code = resp.status().as_u16();
+    let tenant_id = if status_code < 400 {
+        auth_header
+            .as_deref()
+            .and_then(extract_verified_bearer_tenant_id)
+    } else {
+        None
+    };
 
     if let Ok(val) = HeaderValue::from_str(&child_tp) {
         resp.headers_mut()
@@ -200,11 +213,20 @@ pub async fn trace_middleware(
         .as_deref()
         .map(|t| format!(r#","tenant_id":"{}""#, escape_json(t)))
         .unwrap_or_default();
+    let req_id_json = request_id
+        .as_deref()
+        .map(|r| format!(r#","request_id":"{}""#, escape_json(r)))
+        .unwrap_or_default();
+    let err_code_json = if status_code >= 400 {
+        format!(r#","error_code":"http_{status_code}""#)
+    } else {
+        String::new()
+    };
     let span_json = queued_span_id
         .map(|s| format!(r#","span_id":"{s}""#))
         .unwrap_or_default();
     println!(
-        r#"{{"level":"{level}","service":"{svc}","event":"{event}","trace_id":"{tid}"{span_json}{tenant_json},"method":"{method}","path":"{path}","http_status":{status_code},"duration_ms":{duration_ms},"outcome":"{outcome}"}}"#,
+        r#"{{"level":"{level}","service":"{svc}","event":"{event}","trace_id":"{tid}"{span_json}{tenant_json}{req_id_json}{err_code_json},"method":"{method}","path":"{path}","http_status":{status_code},"duration_ms":{duration_ms},"outcome":"{outcome}"}}"#,
         svc = escape_json(&tracer.service_name),
         tid = trace_id,
         method = escape_json(&method),
@@ -212,6 +234,64 @@ pub async fn trace_middleware(
     );
 
     resp
+}
+
+fn extract_verified_bearer_tenant_id(auth_header: &str) -> Option<String> {
+    use base64::Engine as _;
+    let raw = auth_header.trim();
+    if raw.len() < 8 || !raw[..7].eq_ignore_ascii_case("bearer ") {
+        return None;
+    }
+    let token = raw[7..].trim();
+    let payload_b64 = token.split('.').nth(1)?;
+    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .ok()?;
+    let val: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
+    let tid = val
+        .get("tenant_id")
+        .and_then(|v| v.as_str())
+        .or_else(|| val.get("tid").and_then(|v| v.as_str()))?
+        .trim();
+    if tid.is_empty() || tid.len() > 64 {
+        return None;
+    }
+    Some(tid.to_string())
+}
+
+fn normalize_route_template(raw_path: &str) -> String {
+    if raw_path.is_empty() || raw_path == "/" {
+        return "/".to_string();
+    }
+    raw_path
+        .split('/')
+        .map(|seg| {
+            if seg.is_empty() {
+                return "";
+            }
+            let is_uuid = seg.len() == 36
+                && seg.as_bytes()[8] == b'-'
+                && seg.as_bytes()[13] == b'-'
+                && seg.as_bytes()[18] == b'-'
+                && seg.as_bytes()[23] == b'-'
+                && seg.bytes().filter(|&b| b != b'-').all(|b| b.is_ascii_hexdigit());
+            let is_hex = seg.len() >= 16 && seg.bytes().all(|b| b.is_ascii_hexdigit());
+            let is_num = seg.len() >= 4 && seg.bytes().all(|b| b.is_ascii_digit());
+            let is_prefixed = seg.starts_with("rt_")
+                || seg.starts_with("runtime_")
+                || seg.starts_with("cmd_")
+                || seg.starts_with("usr_")
+                || seg.starts_with("tnt_")
+                || seg.starts_with("node_")
+                || seg.starts_with("finding_");
+            if is_uuid || is_hex || is_num || is_prefixed {
+                ":id"
+            } else {
+                seg
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 fn skip_path(path: &str) -> bool {
@@ -323,22 +403,33 @@ async fn post_otlp_json(host_port: &str, base_path: &str, body: &str) -> std::io
     tokio::time::timeout(Duration::from_secs(2), stream.write_all(req.as_bytes()))
         .await
         .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "otlp write timeout"))??;
-    let mut buf = [0u8; 256];
-    let n = tokio::time::timeout(Duration::from_secs(2), stream.read(&mut buf))
-        .await
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "otlp read timeout"))??;
+    let mut raw = Vec::with_capacity(512);
+    let mut chunk = [0u8; 1024];
+    let read_res = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let n = stream.read(&mut chunk).await?;
+            if n == 0 {
+                break;
+            }
+            let remaining = 65536usize.saturating_sub(raw.len());
+            if remaining == 0 {
+                break;
+            }
+            raw.extend_from_slice(&chunk[..n.min(remaining)]);
+        }
+        Ok::<(), std::io::Error>(())
+    })
+    .await;
     let _ = stream.shutdown().await;
-    if n == 0 {
+    read_res.map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "otlp read timeout"))??;
+    if raw.is_empty() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::UnexpectedEof,
             "otlp empty response",
         ));
     }
-    let header_line = std::str::from_utf8(&buf[..n])
-        .unwrap_or("")
-        .lines()
-        .next()
-        .unwrap_or("");
+    let text = std::str::from_utf8(&raw).unwrap_or("");
+    let header_line = text.lines().next().unwrap_or("");
     let status = header_line
         .split_whitespace()
         .nth(1)
@@ -349,6 +440,21 @@ async fn post_otlp_json(host_port: &str, base_path: &str, body: &str) -> std::io
             std::io::ErrorKind::Other,
             format!("otlp collector http status {status}"),
         ));
+    }
+    if let Some((_, resp_body)) = text.split_once("\r\n\r\n") {
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(resp_body.trim()) {
+            let rejected = val
+                .get("partialSuccess")
+                .and_then(|ps| ps.get("rejectedSpans"))
+                .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok())))
+                .unwrap_or(0);
+            if rejected > 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    format!("otlp partial_success rejected_spans={rejected}"),
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -392,5 +498,72 @@ mod tests {
         assert!(encoded.contains(r#""service.name","value":{"stringValue":"praxis-llm-guard"}"#));
         assert!(encoded.contains(r#""parentSpanId":"00f067aa0ba902b7""#));
         assert!(encoded.contains(r#""status":{"code":2}"#));
+    }
+
+    #[test]
+    fn normalizes_route_templates_and_extracts_verified_jwt_tenant() {
+        assert_eq!(
+            normalize_route_template("/api/guard-management/v1/security-findings/finding_123456"),
+            "/api/guard-management/v1/security-findings/:id"
+        );
+        assert_eq!(
+            normalize_route_template("/api/guard-management/v1/reviews/4bf92f35-77b3-4da6-a3ce-929d0e0e4736"),
+            "/api/guard-management/v1/reviews/:id"
+        );
+        // base64url({"tenant_id":"tenant-default"}) = eyJ0ZW5hbnRfaWQiOiJ0ZW5hbnQtZGVmYXVsdCJ9
+        assert_eq!(
+            extract_verified_bearer_tenant_id("Bearer hdr.eyJ0ZW5hbnRfaWQiOiJ0ZW5hbnQtZGVmYXVsdCJ9.sig"),
+            Some("tenant-default".to_string())
+        );
+        assert_eq!(extract_verified_bearer_tenant_id("Basic abc"), None);
+    }
+
+    #[tokio::test]
+    async fn post_otlp_json_handles_fragmented_empty_errors_and_partial_success() {
+        use tokio::io::AsyncWriteExt;
+        use tokio::net::TcpListener;
+
+        async fn serve_once(chunks: Vec<&'static [u8]>, delay_ms: u64) -> String {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap().to_string();
+            tokio::spawn(async move {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut req_buf = [0u8; 1024];
+                    let _ = sock.read(&mut req_buf).await;
+                    for (i, c) in chunks.iter().enumerate() {
+                        if i > 0 && delay_ms > 0 {
+                            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        }
+                        let _ = sock.write_all(c).await;
+                    }
+                    let _ = sock.shutdown().await;
+                }
+            });
+            addr
+        }
+
+        let addr_ok = serve_once(vec![b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n", b"{}"], 20).await;
+        assert!(post_otlp_json(&addr_ok, "", "{}").await.is_ok());
+
+        let addr_empty = serve_once(vec![], 0).await;
+        assert_eq!(post_otlp_json(&addr_empty, "", "{}").await.unwrap_err().kind(), std::io::ErrorKind::UnexpectedEof);
+
+        let addr_429 = serve_once(vec![b"HTTP/1.1 429 Too Many Requests\r\n\r\n"], 0).await;
+        assert!(post_otlp_json(&addr_429, "", "{}").await.unwrap_err().to_string().contains("429"));
+
+        let body = br#"{"partialSuccess":{"rejectedSpans":3}}"#;
+        let hdr = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr_ps = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut req_buf = [0u8; 1024];
+                let _ = sock.read(&mut req_buf).await;
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let _ = sock.write_all(body).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+        assert!(post_otlp_json(&addr_ps, "", "{}").await.unwrap_err().to_string().contains("rejected_spans=3"));
     }
 }
